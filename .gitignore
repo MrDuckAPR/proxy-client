@@ -1,0 +1,6 @@
+target/
+node_modules/
+src-tauri/gen/
+# тяжёлые бинарники; в CI их скачивает tools/fetch-core.ps1
+resources/*.exe
+resources/*.dll

@@ -1,0 +1,26 @@
+name: build
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Ядро sing-box и wintun
+        shell: pwsh
+        run: ./tools/fetch-core.ps1
+      - name: Тесты парсера и конфигурации
+        run: cargo test -p vpn-core
+      - name: Сборка
+        run: cargo build --release --features custom-protocol
+      - name: Упаковка
+        shell: pwsh
+        run: Compress-Archive target/release/proxy-client.exe ProxyClient-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProxyClient-windows-x64
+          path: ProxyClient-windows-x64.zip

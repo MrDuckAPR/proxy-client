@@ -1,0 +1,446 @@
+'use strict';
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+/** Небольшой помощник: создаёт элементы без innerHTML (имена серверов недоверенные). */
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === false || v == null) continue;
+    if (k === 'class') n.className = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null) n.append(c.nodeType ? c : document.createTextNode(c));
+  return n;
+}
+const svg = (d) => {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  for (const p of d) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', p);
+    s.append(path);
+  }
+  return s;
+};
+const ICON = {
+  refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 4v7h-7'],
+  close: ['M6 6l12 12', 'M18 6L6 18'],
+  trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13'],
+};
+
+const S = {
+  servers: [], subscriptions: [], selected: null, settings: {},
+  status: { state: 'disconnected', message: '' },
+  filter: 'all', sortPing: false, tab: 'servers', pending: false,
+  connectedAt: 0, traffic: { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 },
+};
+
+// ───────── форматирование ─────────
+function fmtBytes(n) {
+  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n.toFixed(0) : n.toFixed(n >= 100 ? 0 : 1)) + ' ' + u[i];
+}
+const fmtSpeed = (n) => fmtBytes(n) + '/с';
+const pad = (n) => String(n).padStart(2, '0');
+function fmtTime(sec) {
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? pad(h) + ':' : '') + pad(m) + ':' + pad(s);
+}
+
+// ───────── сообщения ─────────
+function toast(text, err = false) {
+  const t = el('div', { class: 'toast' + (err ? ' err' : ''), role: err ? 'alert' : 'status' }, text);
+  $('#toasts').append(t);
+  setTimeout(() => t.remove(), err ? 7000 : 3500);
+}
+async function copy(text, ok = 'Скопировано') {
+  try { await navigator.clipboard.writeText(text); toast(ok); }
+  catch { toast('Не удалось скопировать', true); }
+}
+const msg = (e) => (typeof e === 'string' ? e : (e && e.message) || String(e));
+
+// ───────── данные ─────────
+async function refresh() {
+  const d = await invoke('snapshot');
+  Object.assign(S, {
+    servers: d.servers, subscriptions: d.subscriptions, selected: d.selected,
+    settings: d.settings, status: d.status,
+  });
+  $('#ver').textContent = `v${d.version} · sing-box ${d.core_version}`;
+  if (S.status.state === 'connected' && !S.connectedAt) S.connectedAt = Date.now();
+  renderAll();
+}
+
+// ───────── левая колонка ─────────
+const MODE_HINT = {
+  tun: 'Весь трафик компьютера идёт через прокси: браузеры, игры, мессенджеры. Нужны права администратора.',
+  system: 'Включает системный прокси Windows. Работает в программах, которые его учитывают, например в браузерах.',
+  proxy: 'Ничего не меняет в системе. Прокси доступен на 127.0.0.1, порт указан в настройках.',
+};
+
+function renderHero() {
+  const st = S.status.state;
+  document.body.dataset.state = st;
+  const title = { disconnected: 'Отключено', connecting: 'Подключаем…', connected: 'Подключено', error: 'Не удалось подключиться' }[st];
+  $('#state-title').textContent = title;
+  const sel = S.servers.find((s) => s.id === S.selected);
+  let sub = '';
+  if (st === 'connected') sub = S.status.message || (sel && sel.name) || '';
+  else if (st === 'connecting') sub = sel ? sel.name : '';
+  else if (!S.servers.length) sub = 'Добавьте сервер, чтобы начать';
+  else sub = sel ? 'Нажмите, чтобы подключиться к «' + sel.name + '»' : 'Выберите сервер';
+  $('#state-sub').textContent = sub;
+  $('#power').setAttribute('aria-label', st === 'connected' ? 'Отключить' : 'Подключить');
+
+  const box = $('#error-box');
+  box.hidden = st !== 'error';
+  if (st === 'error') $('#error-text').textContent = S.status.message;
+
+  $('#stats').hidden = st !== 'connected';
+  $$('#mode button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === S.settings.mode)));
+  $('#mode-hint').textContent = MODE_HINT[S.settings.mode] || '';
+  $('#apply').hidden = !(S.pending && st === 'connected');
+}
+
+function renderTraffic() {
+  const t = S.traffic;
+  $('#s-down').textContent = fmtSpeed(t.down_speed);
+  $('#s-up').textContent = fmtSpeed(t.up_speed);
+  $('#s-down-total').textContent = fmtBytes(t.down_total);
+}
+setInterval(() => {
+  if (S.status.state === 'connected' && S.connectedAt) $('#s-time').textContent = fmtTime(Math.floor((Date.now() - S.connectedAt) / 1000));
+}, 1000);
+
+// ───────── серверы ─────────
+function pingClass(ms) { return ms == null ? '' : ms < 150 ? 'good' : ms < 400 ? 'mid' : 'bad'; }
+function pingText(s) {
+  if (s.ping != null) return s.ping + ' мс';
+  if (!s.pinged) return '';
+  return ['hysteria2', 'tuic', 'wireguard'].includes(s.protocol) ? 'UDP' : 'нет ответа';
+}
+
+function visibleServers() {
+  let list = S.servers.filter((s) =>
+    S.filter === 'all' ? true : S.filter === 'manual' ? !s.subscription : s.subscription === S.filter);
+  if (S.sortPing) {
+    list = [...list].sort((a, b) => (a.ping ?? 1e9) - (b.ping ?? 1e9));
+  }
+  return list;
+}
+
+function renderChips() {
+  const box = $('#chips');
+  box.replaceChildren();
+  const hasManual = S.servers.some((s) => !s.subscription);
+  if (!S.subscriptions.length && !hasManual) return;
+  const chip = (id, label) => el('button', { class: 'chip plain', 'aria-pressed': String(S.filter === id), onclick: () => { S.filter = id; renderServers(); renderChips(); } }, label);
+  box.append(chip('all', 'Все'));
+  if (hasManual && S.subscriptions.length) box.append(chip('manual', 'Свои'));
+  for (const sub of S.subscriptions) {
+    const n = S.servers.filter((s) => s.subscription === sub.id).length;
+    const refreshBtn = el('button', { class: 'chip-btn', title: 'Обновить подписку', 'aria-label': 'Обновить подписку ' + sub.name }, svg(ICON.refresh));
+    refreshBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      refreshBtn.classList.add('spinning');
+      try { const r = await invoke('refresh_subscription', { id: sub.id }); toast(r.message); }
+      catch (err) { toast(msg(err), true); }
+      await refresh();
+    });
+    const delBtn = el('button', { class: 'chip-btn', title: 'Удалить подписку', 'aria-label': 'Удалить подписку ' + sub.name }, svg(ICON.close));
+    delBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Удалить подписку «${sub.name}» и её серверы (${n})?`)) return;
+      await invoke('delete_subscription', { id: sub.id });
+      if (S.filter === sub.id) S.filter = 'all';
+      await refresh();
+    });
+    const c = el('span', { class: 'chip', role: 'group' },
+      el('button', { class: 'chip-label', style: 'background:none;border:0;padding:0;color:inherit', 'aria-pressed': String(S.filter === sub.id), onclick: () => { S.filter = sub.id; renderServers(); renderChips(); } }, `${sub.name} · ${n}`),
+      refreshBtn, delBtn);
+    c.setAttribute('aria-pressed', String(S.filter === sub.id));
+    box.append(c);
+  }
+}
+
+function renderSubInfo() {
+  const box = $('#sub-info');
+  const sub = S.subscriptions.find((s) => s.id === S.filter);
+  box.hidden = !sub;
+  if (!sub) return;
+  box.replaceChildren();
+  const parts = [];
+  if (sub.updated) parts.push('обновлена ' + new Date(sub.updated * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }));
+  if (sub.total) parts.push(`использовано ${fmtBytes(sub.upload + sub.download)} из ${fmtBytes(sub.total)}`);
+  if (sub.expire) parts.push('действует до ' + new Date(sub.expire * 1000).toLocaleDateString('ru-RU'));
+  box.append(parts.join(', '));
+  if (sub.total) box.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, ((sub.upload + sub.download) / sub.total) * 100)}%` })));
+}
+
+function renderServers() {
+  const list = $('#list');
+  list.replaceChildren();
+  const vis = visibleServers();
+  $('#empty').hidden = S.servers.length > 0;
+  $('#count').textContent = S.servers.length ? String(S.servers.length) : '';
+  $('#sort').hidden = $('#ping').hidden = !S.servers.length;
+  renderSubInfo();
+  for (const s of vis) {
+    const ping = el('span', { class: 'ping ' + pingClass(s.ping), 'data-ping': s.id }, pingText(s));
+    const del = el('button', { class: 'del', title: 'Удалить сервер', 'aria-label': 'Удалить ' + s.name }, svg(ICON.trash));
+    del.addEventListener('click', async (e) => { e.stopPropagation(); await invoke('delete_server', { id: s.id }); await refresh(); });
+    const row = el('li', { class: 'row', role: 'option', tabindex: '0', 'aria-selected': String(s.id === S.selected), 'data-id': s.id },
+      el('div', { class: 'row-main' },
+        el('div', { class: 'row-name' }, el('b', {}, s.name), el('span', { class: 'proto' }, s.protocol)),
+        el('div', { class: 'row-addr' }, s.address ? `${s.address}:${s.port}` : '')),
+      ping, del);
+    const choose = async () => {
+      try { await invoke('select_server', { id: s.id }); } catch (e) { toast(msg(e), true); }
+      await refresh();
+    };
+    row.addEventListener('click', choose);
+    row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
+    list.append(row);
+  }
+}
+
+// ───────── настройки ─────────
+const SETTINGS_SCHEMA = [
+  { title: 'Подключение', items: [
+    { k: 'mixed_port', t: 'number', label: 'Локальный порт', hint: 'Прокси HTTP и SOCKS5 на 127.0.0.1. Его можно указать в любой программе вручную.' },
+    { k: 'allow_lan', t: 'switch', label: 'Доступ из локальной сети', hint: 'Другие устройства смогут использовать этот прокси.' },
+    { k: 'ipv6', t: 'switch', label: 'IPv6', hint: 'Выключено: трафик идёт только по IPv4, так стабильнее.' },
+    { k: 'tun_stack', t: 'select', label: 'Стек TUN', opts: [['mixed', 'Смешанный'], ['system', 'Системный'], ['gvisor', 'gVisor']], hint: 'Если интернет работает странно, попробуйте другой стек.' },
+  ] },
+  { title: 'Маршруты', items: [
+    { k: 'bypass_ru', t: 'switch', label: 'Российские сайты напрямую', hint: 'Домены .ru, .рф, .su, Яндекс, VK и другие идут без прокси.' },
+    { k: 'bypass_lan', t: 'switch', label: 'Локальная сеть напрямую', hint: 'Принтеры, NAS и роутер доступны как обычно.' },
+    { k: 'direct_processes', t: 'lines', label: 'Программы мимо прокси', hint: 'По одному имени файла в строке, например steam.exe' },
+    { k: 'direct_domains', t: 'lines', label: 'Домены напрямую', hint: 'По одному в строке. Поддерживаются full:, keyword:, regexp:' },
+    { k: 'proxy_domains', t: 'lines', label: 'Домены через прокси', hint: 'Приоритетнее правил выше.' },
+  ] },
+  { title: 'DNS', items: [
+    { k: 'dns_remote', t: 'text', label: 'DNS через прокси', hint: 'Адрес DNS-over-HTTPS сервера, например 1.1.1.1' },
+    { k: 'dns_local', t: 'text', label: 'DNS напрямую', hint: 'Для доменов, которые идут без прокси.' },
+  ] },
+  { title: 'Запуск', items: [
+    { k: 'autostart', t: 'switch', label: 'Запускать вместе с Windows', hint: 'Окно сразу сворачивается в трей.' },
+    { k: 'connect_on_start', t: 'switch', label: 'Подключаться при запуске' },
+    { k: 'log_level', t: 'select', label: 'Подробность журнала', opts: [['warn', 'Только важное'], ['info', 'Обычная'], ['debug', 'Подробная']] },
+  ] },
+];
+
+let saveTimer = null;
+function buildSettings() {
+  const root = $('#tab-settings');
+  root.replaceChildren();
+  for (const g of SETTINGS_SCHEMA) {
+    const grp = el('div', { class: 'group' }, el('h2', {}, g.title));
+    for (const it of g.items) {
+      const id = 'set-' + it.k;
+      let ctl;
+      const v = S.settings[it.k];
+      if (it.t === 'switch') {
+        ctl = el('span', { class: 'switch' }, el('input', { type: 'checkbox', id, checked: !!v }), el('i'));
+        $('input', ctl).addEventListener('change', (e) => setSetting(it.k, e.target.checked));
+      } else if (it.t === 'number') {
+        ctl = el('input', { type: 'number', id, value: v, min: 1024, max: 65535 });
+        ctl.addEventListener('change', (e) => setSetting(it.k, parseInt(e.target.value, 10) || 2080));
+      } else if (it.t === 'select') {
+        ctl = el('select', { id }, it.opts.map(([val, name]) => el('option', { value: val, selected: val === v }, name)));
+        ctl.addEventListener('change', (e) => setSetting(it.k, e.target.value));
+      } else if (it.t === 'text') {
+        ctl = el('input', { type: 'text', id, value: v ?? '', spellcheck: 'false' });
+        ctl.addEventListener('change', (e) => setSetting(it.k, e.target.value.trim()));
+      } else if (it.t === 'lines') {
+        ctl = el('textarea', { id, rows: 3, spellcheck: 'false' }, (v || []).join('\n'));
+        ctl.addEventListener('change', (e) => setSetting(it.k, e.target.value.split('\n').map((x) => x.trim()).filter(Boolean)));
+      }
+      const stack = it.t === 'lines' || it.t === 'text';
+      grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') },
+        el('label', { for: id }, it.label), stack ? null : ctl, it.hint ? el('p', { class: 'hint' }, it.hint) : null, stack ? ctl : null));
+    }
+    root.append(grp);
+  }
+  root.append(el('div', { class: 'saved', id: 'saved' }, 'Сохранено'));
+}
+
+async function setSetting(key, value) {
+  S.settings[key] = value;
+  try {
+    await invoke('set_settings', { settings: S.settings });
+    if (S.status.state === 'connected' && key !== 'autostart' && key !== 'connect_on_start') S.pending = true;
+    const s = $('#saved');
+    if (s) { s.classList.add('on'); clearTimeout(saveTimer); saveTimer = setTimeout(() => s.classList.remove('on'), 1500); }
+    renderHero();
+  } catch (e) { toast(msg(e), true); await refresh(); buildSettings(); }
+}
+
+// ───────── журнал ─────────
+function addLogLine(line, scroll = true) {
+  const box = $('#log');
+  const cls = /\b(ERROR|FATAL|PANIC)\b/.test(line) ? 'l-err' : /\bWARN/.test(line) ? 'l-warn' : line.startsWith('—') ? 'l-sys' : '';
+  box.append(el('div', { class: cls }, line));
+  while (box.childElementCount > 800) box.firstChild.remove();
+  if (scroll) box.scrollTop = box.scrollHeight;
+}
+
+// ───────── вкладки ─────────
+function setTab(name) {
+  S.tab = name;
+  $$('.tabs [role=tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+  for (const t of ['servers', 'log', 'settings']) $('#tab-' + t).hidden = t !== name;
+  const active = $(`.tabs [data-tab="${name}"]`);
+  const ind = $('#tab-ind');
+  ind.style.left = active.offsetLeft + 'px';
+  ind.style.width = active.offsetWidth + 'px';
+  if (name === 'log') { const b = $('#log'); b.scrollTop = b.scrollHeight; }
+}
+
+function renderAll() { renderHero(); renderChips(); renderServers(); renderTraffic(); }
+
+// ───────── действия ─────────
+async function addFromText(text) {
+  const btn = $('#add');
+  btn.disabled = true;
+  try {
+    const r = await invoke('import_text', { text });
+    toast(r.message + (r.errors.length ? `. Пропущено: ${r.errors.length}` : ''));
+    $('#paste').value = '';
+    await refresh();
+  } catch (e) { toast(msg(e), true); }
+  btn.disabled = false;
+}
+async function pasteFromClipboard() {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (!t.trim()) return toast('В буфере обмена пусто', true);
+    await addFromText(t);
+  } catch { toast('Нет доступа к буферу обмена. Вставьте текст в поле вручную.', true); }
+}
+
+$('#power').addEventListener('click', async () => {
+  const st = S.status.state;
+  if (st === 'connecting') return;
+  S.pending = false;
+  try {
+    if (st === 'connected') await invoke('disconnect');
+    else await invoke('connect');
+  } catch (e) { toast(msg(e), true); }
+});
+$('#apply').addEventListener('click', async () => {
+  S.pending = false;
+  try { await invoke('disconnect'); await invoke('connect'); } catch (e) { toast(msg(e), true); }
+});
+$$('#mode button').forEach((b) => b.addEventListener('click', () => setSetting('mode', b.dataset.mode)));
+$('#error-copy').addEventListener('click', () => copy(S.status.message, 'Ошибка скопирована'));
+$('#add').addEventListener('click', () => addFromText($('#paste').value));
+$('#paste').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) addFromText($('#paste').value); });
+$('#paste-clip').addEventListener('click', pasteFromClipboard);
+
+// ───── ручной ввод: адрес, порт, логин, пароль ─────
+const dlg = $('#manual-dlg');
+const mf = { kind: $('#m-kind'), host: $('#m-host'), port: $('#m-port'), login: $('#m-login'), pass: $('#m-pass'), name: $('#m-name') };
+
+/** Разбирает строку вида ip:port:login:pass, login:pass@ip:port, «ip порт логин пароль». */
+function splitBare(t) {
+  t = t.trim();
+  let m;
+  if ((m = t.match(/^(?:\w+:\/\/)?(.+?)@(.+):(\d{1,5})$/))) return { login: m[1].split(':')[0], pass: m[1].split(':').slice(1).join(':'), host: m[2], port: m[3] };
+  if ((m = t.match(/^(?:\w+:\/\/)?([^\s:@]+):(\d{1,5})@(.+)$/))) return { host: m[1], port: m[2], login: m[3].split(':')[0], pass: m[3].split(':').slice(1).join(':') };
+  const tok = t.split(/[\s;,]+/).filter(Boolean);
+  if (tok.length >= 2 && /^\d{1,5}$/.test(tok[1])) return { host: tok[0], port: tok[1], login: tok[2] || '', pass: tok.slice(3).join(' ') };
+  const c = t.split(':');
+  if (c.length >= 2 && /^\d{1,5}$/.test(c[1]) && c[0] && !/\s/.test(c[0])) return { host: c[0], port: c[1], login: c[2] || '', pass: c.slice(3).join(':') };
+  return null;
+}
+function openManual() {
+  for (const k of ['host', 'port', 'login', 'pass', 'name']) mf[k].value = '';
+  mf.kind.value = 'socks5'; mf.pass.type = 'password'; $('#m-show').textContent = 'Показать';
+  $('#m-error').hidden = true;
+  if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+  mf.host.focus();
+}
+function closeManual() { if (dlg.close) dlg.close(); else dlg.removeAttribute('open'); }
+mf.host.addEventListener('paste', (e) => {
+  const t = (e.clipboardData || window.clipboardData).getData('text');
+  const r = splitBare(t);
+  if (!r) return;
+  e.preventDefault();
+  mf.host.value = r.host; mf.port.value = r.port; mf.login.value = r.login; mf.pass.value = r.pass;
+});
+$('#m-show').addEventListener('click', () => {
+  const show = mf.pass.type === 'password';
+  mf.pass.type = show ? 'text' : 'password';
+  $('#m-show').textContent = show ? 'Скрыть' : 'Показать';
+});
+async function saveManual() {
+  const err = $('#m-error');
+  const port = parseInt(mf.port.value, 10);
+  const fail = (t) => { err.textContent = t; err.hidden = false; };
+  if (!mf.host.value.trim()) return fail('Укажите адрес сервера');
+  if (!(port >= 1 && port <= 65535)) return fail('Порт должен быть числом от 1 до 65535');
+  try {
+    const m = await invoke('add_manual_proxy', {
+      kind: mf.kind.value, host: mf.host.value.trim(), port,
+      login: mf.login.value.trim(), password: mf.pass.value, name: mf.name.value.trim(),
+    });
+    closeManual(); toast(m); await refresh();
+  } catch (e) { fail(msg(e)); }
+}
+$('#manual').addEventListener('click', openManual);
+$('#m-cancel').addEventListener('click', closeManual);
+$('#m-save').addEventListener('click', saveManual);
+dlg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName !== 'SELECT') { e.preventDefault(); saveManual(); } });
+$('#empty-paste').addEventListener('click', pasteFromClipboard);
+$('#empty-manual').addEventListener('click', openManual);
+$('#sort').addEventListener('click', (e) => { S.sortPing = !S.sortPing; e.currentTarget.setAttribute('aria-pressed', String(S.sortPing)); renderServers(); });
+$('#ping').addEventListener('click', async (e) => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = 'Проверяем…';
+  await invoke('ping_all');
+  b.disabled = false; b.textContent = 'Проверить задержку';
+  await refresh();
+});
+$('#log-copy').addEventListener('click', () => copy($('#log').innerText, 'Журнал скопирован'));
+$('#log-clear').addEventListener('click', async () => { await invoke('clear_logs'); $('#log').replaceChildren(); });
+$$('.tabs [role=tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+window.addEventListener('resize', () => setTab(S.tab));
+
+// ───────── события из ядра приложения ─────────
+listen('status', (e) => {
+  const prev = S.status.state;
+  S.status = e.payload;
+  if (S.status.state === 'connected' && prev !== 'connected') { S.connectedAt = Date.now(); S.traffic = { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 }; renderTraffic(); }
+  if (S.status.state !== 'connected') S.connectedAt = 0;
+  if (S.status.state !== 'connected') S.pending = false;
+  renderHero();
+});
+listen('traffic', (e) => { S.traffic = e.payload; renderTraffic(); });
+listen('ping', (e) => {
+  const s = S.servers.find((x) => x.id === e.payload.id);
+  if (!s) return;
+  s.ping = e.payload.ms; s.pinged = true;
+  const n = document.querySelector(`[data-ping="${CSS.escape(s.id)}"]`);
+  if (n) { n.textContent = pingText(s); n.className = 'ping ' + pingClass(s.ping); }
+});
+listen('log', (e) => addLogLine(e.payload));
+listen('changed', refresh);
+
+(async function init() {
+  try {
+    await refresh();
+    buildSettings();
+    for (const l of await invoke('get_logs')) addLogLine(l, false);
+    setTab('servers');
+    $('#log').scrollTop = $('#log').scrollHeight;
+  } catch (e) {
+    toast('Ошибка запуска интерфейса: ' + msg(e), true);
+  }
+})();
