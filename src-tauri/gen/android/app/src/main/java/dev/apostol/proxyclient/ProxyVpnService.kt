@@ -35,6 +35,9 @@ class ProxyVpnService : VpnService() {
     private var running: Boolean = false
     private var statsThread: Thread? = null
     private var failed: Boolean = false
+    private var lastUp: Long = 0L
+    private var lastDown: Long = 0L
+    private var lastStatsAt: Long = 0L
     /** Защищает `running` и запись статуса от гонки stats-потока и stop. */
     private val stateLock = Any()
 
@@ -168,6 +171,7 @@ class ProxyVpnService : VpnService() {
                     }
                 }
                 if (!keepGoing) break
+                notify(buildNotification("Подключено", speedText(server, up, down)))
                 try {
                     Thread.sleep(1000)
                 } catch (_: InterruptedException) {
@@ -231,6 +235,25 @@ class ProxyVpnService : VpnService() {
         try { VpnNative.stopTun() } catch (_: Throwable) {}
         try { stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
         stopSelf()
+    }
+
+    private fun speedText(server: String, up: Long, down: Long): String {
+        val now = System.currentTimeMillis()
+        val dt = if (lastStatsAt > 0) ((now - lastStatsAt).coerceAtLeast(1)) / 1000.0 else 1.0
+        val downSpeed = ((down - lastDown).coerceAtLeast(0) / dt).toLong()
+        val upSpeed = ((up - lastUp).coerceAtLeast(0) / dt).toLong()
+        lastUp = up
+        lastDown = down
+        lastStatsAt = now
+        return "$server · ↓ ${formatSpeed(downSpeed)} · ↑ ${formatSpeed(upSpeed)}"
+    }
+
+    private fun formatSpeed(bytesPerSec: Long): String {
+        val u = arrayOf("Б/с", "КБ/с", "МБ/с", "ГБ/с")
+        var v = bytesPerSec.toDouble()
+        var i = 0
+        while (v >= 1024.0 && i < u.size - 1) { v /= 1024.0; i++ }
+        return if (i == 0) "${v.toLong()} ${u[i]}" else String.format("%.1f ${u[i]}", v)
     }
 
     private fun serverName(config: String): String = try {
