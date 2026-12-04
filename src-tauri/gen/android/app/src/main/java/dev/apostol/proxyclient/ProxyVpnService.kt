@@ -6,9 +6,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import org.json.JSONObject
@@ -38,6 +45,14 @@ class ProxyVpnService : VpnService() {
     private var lastUp: Long = 0L
     private var lastDown: Long = 0L
     private var lastStatsAt: Long = 0L
+    private var lastConfig: String? = null
+    private var stopping: Boolean = false
+    private var restarting: Boolean = false
+    private var networkRegistered: Boolean = false
+    private var lastNetworkRestartAt: Long = 0L
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val restartHandler = Handler(Looper.getMainLooper())
+    private var restartRunnable: Runnable? = null
     /** Защищает `running` и запись статуса от гонки stats-потока и stop. */
     private val stateLock = Any()
 
@@ -71,14 +86,21 @@ class ProxyVpnService : VpnService() {
         super.onTaskRemoved(rootIntent)
     }
 
-    private fun startVpn(config: String) {
+    private fun startVpn(config: String, reconnect: Boolean = false) {
         val name = serverName(config)
+        val killSwitch = boolSetting(config, "kill_switch", false)
+        val splitMode = stringSetting(config, "split_mode", "off")
+        val splitApps = listSetting(config, "split_apps")
+        lastConfig = config
         failed = false
+        stopping = false
+        if (!reconnect) restarting = false
         if (tun != null) {
             synchronized(stateLock) { running = true }
             VpnStatus.write(this, "connected", name)
             return
         }
+        unregisterNetwork()
 
         VpnStatus.write(this, "connecting", name)
         startForegroundCompat(buildNotification("Подключение…", name))
@@ -91,7 +113,8 @@ class ProxyVpnService : VpnService() {
             // Публичный адрес выбран намеренно: UDP-запросы перехватывает
             // наш DNS-мост, а TCP-фолбэк на 53 порт штатно уйдёт через прокси.
             .addDnsServer("1.1.1.1")
-            .setBlocking(false)
+            // Kill switch/P1: блокирующий TUN; полный system kill switch дополнительно включается в Android VPN-настройках.
+            .setBlocking(killSwitch)
 
         // IPv6 тоже заворачиваем, иначе часть приложений утечёт мимо VPN.
         try {
@@ -101,12 +124,9 @@ class ProxyVpnService : VpnService() {
         } catch (_: Exception) {
         }
 
-        // Собственные соединения приложения (включая Rust-клиент) не должны
-        // попадать в собственный TUN — иначе бесконечная петля.
-        try {
-            builder.addDisallowedApplication(packageName)
-        } catch (_: Exception) {
-        }
+        // Android per-app split tunneling. Собственный пакет Vela всегда вне VPN,
+        // чтобы избежать бесконечной петли; addAllowed/addDisallowed не смешиваем.
+        applySplit(builder, splitMode, splitApps)
 
         val fd = try {
             builder.establish()
@@ -140,6 +160,31 @@ class ProxyVpnService : VpnService() {
         }
         notify(buildNotification("Подключено", name))
         startStats(name)
+        registerNetwork()
+        restarting = false
+    }
+
+    private fun applySplit(builder: Builder, mode: String, apps: List<String>) {
+        when (mode) {
+            "allow" -> {
+                // Android не разрешает комбинировать allowed + disallowed.
+                // Собственный пакет не добавляем, значит он вне VPN.
+                for (app in apps) {
+                    if (app == packageName) continue
+                    try { builder.addAllowedApplication(app) } catch (_: Exception) {}
+                }
+            }
+            "disallow" -> {
+                try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
+                for (app in apps) {
+                    if (app == packageName) continue
+                    try { builder.addDisallowedApplication(app) } catch (_: Exception) {}
+                }
+            }
+            else -> {
+                try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun startStats(server: String) {
@@ -184,6 +229,98 @@ class ProxyVpnService : VpnService() {
         thread.start()
     }
 
+    private fun registerNetwork() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        unregisterNetwork()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                setUnderlyingNetworks(arrayOf(network))
+                if (networkRegistered && !restarting && !stopping) scheduleRestart()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                    setUnderlyingNetworks(arrayOf(network))
+                }
+            }
+
+            override fun onLost(network: Network) {
+                setUnderlyingNetworks(null)
+                // Не переподнимаем VPN без сети; onAvailable снова вызовет restart.
+            }
+        }
+        networkCallback = callback
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        try {
+            cm.registerNetworkCallback(request, callback)
+            networkRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetwork() {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val cb = networkCallback
+        if (cm != null && cb != null) {
+            try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        }
+        networkCallback = null
+        networkRegistered = false
+        cancelRestart()
+    }
+
+    private fun scheduleRestart() {
+        if (!running || stopping || restarting || lastConfig == null) return
+        if (SystemClock.elapsedRealtime() - lastNetworkRestartAt < 1500) return
+        cancelRestart()
+        val r = Runnable {
+            restartRunnable = null
+            restartVpn()
+        }
+        restartRunnable = r
+        restartHandler.postDelayed(r, 1200)
+    }
+
+    private fun cancelRestart() {
+        restartRunnable?.let { restartHandler.removeCallbacks(it) }
+        restartRunnable = null
+    }
+
+    private fun restartVpn() {
+        if (!running || stopping || restarting) return
+        val config = lastConfig ?: return
+        if (SystemClock.elapsedRealtime() - lastNetworkRestartAt < 1000) return
+        lastNetworkRestartAt = SystemClock.elapsedRealtime()
+        restarting = true
+        VpnStatus.write(this, "connecting", serverName(config))
+        unregisterNetwork()
+        stopStats()
+        try { tun?.close() } catch (_: Throwable) {}
+        try { VpnNative.stopTun() } catch (_: Throwable) {}
+        synchronized(stateLock) {
+            tun = null
+            running = false
+        }
+        startVpn(config, reconnect = true)
+    }
+
+    private fun boolSetting(config: String, key: String, default: Boolean): Boolean = try {
+        JSONObject(config).getJSONObject("settings").optBoolean(key, default)
+    } catch (_: Exception) { default }
+
+    private fun stringSetting(config: String, key: String, default: String): String = try {
+        JSONObject(config).getJSONObject("settings").optString(key, default)
+    } catch (_: Exception) { default }
+
+    private fun listSetting(config: String, key: String): List<String> = try {
+        val arr = JSONObject(config).getJSONObject("settings").getJSONArray(key)
+        (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+    } catch (_: Exception) { emptyList() }
+
     private fun stopStats() {
         val t = synchronized(stateLock) { statsThread.also { statsThread = null } }
         t?.interrupt()
@@ -194,6 +331,10 @@ class ProxyVpnService : VpnService() {
 
     /** Снять stats-поток и закрыть TUN. Пишет disconnected только если не было ошибки. */
     private fun shutdown(writeDisconnected: Boolean) {
+        stopping = true
+        lastConfig = null
+        cancelRestart()
+        unregisterNetwork()
         synchronized(stateLock) {
             running = false
             if (writeDisconnected) VpnStatus.write(this, "disconnected")
@@ -202,6 +343,7 @@ class ProxyVpnService : VpnService() {
         try { tun?.close() } catch (_: Throwable) {}
         tun = null
         try { VpnNative.stopTun() } catch (_: Throwable) {}
+        setUnderlyingNetworks(null)
     }
 
     private fun stopVpn() {
@@ -224,6 +366,10 @@ class ProxyVpnService : VpnService() {
 
     private fun fail(message: String) {
         failed = true
+        stopping = true
+        lastConfig = null
+        cancelRestart()
+        unregisterNetwork()
         synchronized(stateLock) {
             running = false
             VpnStatus.write(this, "error", message = message)
@@ -234,6 +380,7 @@ class ProxyVpnService : VpnService() {
         VpnNative.nativeError(message)
         try { VpnNative.stopTun() } catch (_: Throwable) {}
         try { stopForeground(android.app.Service.STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        setUnderlyingNetworks(null)
         stopSelf()
     }
 

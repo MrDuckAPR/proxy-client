@@ -8,6 +8,7 @@ use super::{outbound, relay, BoxStream, LogFn, Stats};
 use crate::model::{Server, Settings};
 use futures_util::{SinkExt, StreamExt};
 use netstack_smoltcp::{StackBuilder, TcpListener};
+use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
@@ -44,6 +45,44 @@ impl Drop for Fd {
 
 struct TunDevice {
     inner: tokio::io::unix::AsyncFd<Fd>,
+}
+
+/// Поток с уже прочитанными байтами впереди, чтобы SNI-сниффинг не терял префикс.
+struct PrefixedStream {
+    inner: BoxStream,
+    prefix: VecDeque<u8>,
+}
+
+impl PrefixedStream {
+    fn new(inner: BoxStream, prefix: Vec<u8>) -> Self {
+        Self { inner, prefix: prefix.into_iter().collect() }
+    }
+}
+
+impl AsyncRead for PrefixedStream {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 { return Poll::Ready(Ok(())); }
+        if !self.prefix.is_empty() {
+            let n = buf.remaining().min(self.prefix.len());
+            let mut tmp = Vec::with_capacity(n);
+            for _ in 0..n { if let Some(b) = self.prefix.pop_front() { tmp.push(b); } }
+            buf.put_slice(&tmp);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PrefixedStream {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 impl TunDevice {
@@ -261,13 +300,33 @@ pub async fn start_tun(
             let log = tcp_log.clone();
             let kill = kill_rx.clone();
             tokio::spawn(async move {
+                let mut stream = stream;
+                // SNI-сниффинг: домен можно маршрутизировать даже без нашего DNS / при DoH.
+                // Прочитанные байты сохраняем и отдаём relay потом.
+                let mut sniff_buf = vec![0u8; 8192];
+                let sniff_n = match timeout(Duration::from_millis(250), stream.read(&mut sniff_buf)).await {
+                    Ok(Ok(n)) => n,
+                    _ => 0,
+                };
+                sniff_buf.truncate(sniff_n);
+                let sni = super::routing::extract_sni(&sniff_buf);
+                let stream = PrefixedStream::new(Box::new(stream), sniff_buf);
+
                 // Приложение уже резолвило имя через наш DNS: берём домен из
                 // кэша, чтобы direct/proxy-списки работали по имени, а не по IP.
                 let ip = canonical_ip(remote.ip());
                 let target = SocketAddr::new(ip, remote.port());
-                let domains = cache.lock().unwrap().lookup_all(ip);
+                let mut domains = cache.lock().unwrap().lookup_all(ip);
+                if let Some(sni) = sni {
+                    if !domains.iter().any(|d| d.eq_ignore_ascii_case(&sni)) {
+                        domains.insert(0, sni);
+                    }
+                }
                 let host = domains.first().cloned().unwrap_or_else(|| ip.to_string());
-                let direct = if domains.iter().any(|d| super::routing::forced_proxy(d, &settings)) {
+                let direct = if settings.kill_switch {
+                    // Kill switch: не откатываться в direct, если прокси-путь не работает.
+                    false
+                } else if domains.iter().any(|d| super::routing::forced_proxy(d, &settings)) {
                     false
                 } else if domains.iter().any(|d| super::routing::should_direct(d, &settings)) {
                     true
@@ -370,10 +429,11 @@ async fn dns_query(
     let direct = name
         .as_deref()
         .map(|n| super::routing::should_direct(n, settings))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !settings.kill_switch;
 
     // Для direct-доменов сначала спрашиваем напрямую, для остальных — через
-    // прокси. Второй путь остаётся запасным.
+    // прокси. Kill switch запрещает любой fallback в direct.
     let resp = if direct {
         match dns_udp_direct(query).await {
             Ok(resp) => resp,
@@ -381,11 +441,16 @@ async fn dns_query(
                 .await
                 .map_err(|_| "DNS: таймаут TCP".to_string())??,
         }
-    } else {
+    } else if !settings.kill_switch {
         match timeout(Duration::from_secs(6), dns_tcp(server, settings, query)).await {
             Ok(Ok(resp)) => resp,
             _ => dns_udp_direct(query).await?,
         }
+    } else {
+        // Kill switch: DNS не должен утекать напрямую при падении proxy-пути.
+        timeout(Duration::from_secs(6), dns_tcp(server, settings, query))
+            .await
+            .map_err(|_| "DNS: таймаут TCP".to_string())??
     };
 
     // Ответ мог прийти любым путём; в обоих случаях запоминаем IP → домен.

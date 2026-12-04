@@ -131,14 +131,14 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
 
 ### P1 — управление и защита
 
-- [ ] Kill switch / always-on VPN (инструкция + `setBlocking`-режим, где
-      применимо).
-- [ ] Раздельное туннелирование по приложениям: `addAllowedApplication` /
+- [x] Kill switch / always-on VPN: приложение не откатывается в direct при падении VPN/DNS,
+      `VpnService.Builder.setBlocking`, плюс инструкция ниже; полный system kill switch включается в Android VPN-настройках.
+- [x] Раздельное туннелирование по приложениям Android: `addAllowedApplication` /
       `addDisallowedApplication` + выбор пакетов в UI.
-- [ ] SNI-сниффинг для маршрутизации по домену без DNS (устойчивость к DoH).
-- [ ] Автопереподключение при смене Wi-Fi/LTE, `setUnderlyingNetworks`.
-- [ ] Уведомление: имя сервера, скорость, кнопка «Стоп».
-- [ ] Импорт QR-кодом, вставка из буфера, быстрый connect.
+- [x] SNI-сниффинг TLS ClientHello для роутинга по домену без нашего DNS (устойчивость к DoH).
+- [x] Автопереподключение при смене Wi-Fi/LTE, `setUnderlyingNetworks`, `NetworkCallback`, перезапуск TUN.
+- [x] Уведомление: имя сервера, скорость, кнопка «Стоп».
+- [x] Импорт QR-кодом (`rqrr` + `image`, PNG/JPEG/GIF/WEBP), вставка из буфера, быстрый connect.
 
 ### P2 — сеть
 

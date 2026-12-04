@@ -95,6 +95,36 @@ pub fn stop_vpn() {
     *LAST_TRAFFIC.lock().unwrap() = None;
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AndroidApp {
+    pub name: String,
+    pub package: String,
+}
+
+/// Android per-app split tunneling: установленные приложения для выбора в UI.
+pub fn installed_apps() -> Vec<AndroidApp> {
+    let result = call_kotlin_value(|env, context, class| {
+        let value = env
+            .call_static_method(
+                class,
+                "installedApps",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(context)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("VpnBridge.installedApps: {e}"))?;
+        if value.is_null() {
+            return Ok(Vec::new());
+        }
+        let text: String = env
+            .get_string(&JString::from(value))
+            .map_err(|e| e.to_string())?
+            .into();
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    });
+    result.unwrap_or_default()
+}
+
 /// Открыть системный установщик скачанного APK.
 pub fn install_apk(path: &str) -> Result<(), String> {
     call_kotlin(|env, context, class| {

@@ -122,6 +122,29 @@ object VpnBridge {
     @JvmStatic
     fun status(context: Context): String? = VpnStatus.read(context)
 
+    /** Android per-app split tunneling: список установленных приложений для UI. */
+    @JvmStatic
+    fun installedApps(context: Context): String {
+        return try {
+            val pm = context.packageManager
+            val own = context.packageName
+            val apps = pm.getInstalledApplications(0)
+                .asSequence()
+                .filter { it.packageName != own }
+                .map {
+                    val label = try { it.loadLabel(pm).toString() } catch (_: Exception) { it.packageName }
+                    org.json.JSONObject()
+                        .put("name", label)
+                        .put("package", it.packageName)
+                }
+                .sortedBy { it.optString("name").lowercase() }
+                .toList()
+            org.json.JSONArray(apps).toString()
+        } catch (_: Exception) {
+            "[]"
+        }
+    }
+
     /** Когда APK был установлен: нужно для проверки обновлений. */
     @JvmStatic
     fun installedAt(context: Context): Long = try {

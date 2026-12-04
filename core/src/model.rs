@@ -28,6 +28,18 @@ pub enum Mode {
     Proxy,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitMode {
+    /// Весь трафик идёт через VPN, кроме самого приложения Vela.
+    #[default]
+    Off,
+    /// VPN только для выбранных пакетов (Android `addAllowedApplication`).
+    Allow,
+    /// VPN для всех, кроме выбранных пакетов (Android `addDisallowedApplication`).
+    Disallow,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -44,6 +56,12 @@ pub struct Settings {
     pub connect_on_start: bool,
     /// Новогоднее оформление: снег и гирлянда. Только интерфейс, на туннель не влияет.
     pub festive: bool,
+    /// Kill switch: не откатываться в direct, если VPN/DNS не работает. Полный kill switch на Android требует system Always-on VPN + Block connections without VPN.
+    pub kill_switch: bool,
+    /// Android per-app split tunneling.
+    pub split_mode: SplitMode,
+    /// Android package names. Собственный пакет Vela всегда вне VPN.
+    pub split_apps: Vec<String>,
 }
 
 impl Default for Settings {
@@ -59,6 +77,9 @@ impl Default for Settings {
             autostart: false,
             connect_on_start: false,
             festive: true,
+            kill_switch: false,
+            split_mode: SplitMode::Off,
+            split_apps: vec![],
         }
     }
 }

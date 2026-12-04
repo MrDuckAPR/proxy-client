@@ -192,6 +192,25 @@ async fn import_text(app: AppHandle, text: String) -> Result<ImportResult, Strin
     Ok(ImportResult { added: n, errors: rep.errors, message })
 }
 
+/// P1 QR-импорт: декодировать QR-изображение и передать содержимое в обычный `import_text`.
+#[tauri::command]
+async fn import_qr_image(app: AppHandle, data: Vec<u8>) -> Result<ImportResult, String> {
+    let text = decode_qr_image(&data)?;
+    import_text(app, text).await
+}
+
+fn decode_qr_image(data: &[u8]) -> Result<String, String> {
+    let img = image::load_from_memory(data).map_err(|e| format!("Изображение QR: {e}"))?;
+    let mut prepared = rqrr::PreparedImage::prepare(img.to_luma8());
+    for grid in prepared.detect_grids() {
+        if let Ok((_, content)) = grid.decode() {
+            let text = content.trim().to_string();
+            if !text.is_empty() { return Ok(text); }
+        }
+    }
+    Err("QR-код не найден".into())
+}
+
 #[tauri::command]
 fn add_manual_proxy(
     app: AppHandle,
@@ -305,6 +324,19 @@ async fn connect(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn disconnect(app: AppHandle) {
     runner::disconnect(&app).await
+}
+
+/// Android per-app split tunneling: выбор пакетов.
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn installed_apps() -> Vec<android::AndroidApp> {
+    android::installed_apps()
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn installed_apps() -> Vec<serde_json::Value> {
+    Vec::new()
 }
 
 #[tauri::command]
@@ -490,6 +522,7 @@ let handle = app.handle().clone();
         .invoke_handler(tauri::generate_handler![
             snapshot,
             import_text,
+            import_qr_image,
             add_manual_proxy,
             refresh_subscription,
             delete_subscription,
@@ -498,6 +531,7 @@ let handle = app.handle().clone();
             set_settings,
             connect,
             disconnect,
+            installed_apps,
             ping_all,
             get_logs,
             clear_logs,

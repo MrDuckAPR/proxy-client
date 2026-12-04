@@ -256,6 +256,7 @@ const SETTINGS_SCHEMA = [
   { title: 'Подключение', items: [
     { k: 'mixed_port', t: 'number', label: 'Локальный порт', hint: 'Прокси HTTP и SOCKS5 на 127.0.0.1. Нужен только в режиме «Только порт».' },
     { k: 'allow_lan', t: 'switch', label: 'Доступ из локальной сети', hint: 'Другие устройства смогут использовать этот прокси. Авторизации нет — включайте только в доверенной сети.' },
+    { k: 'kill_switch', t: 'switch', label: 'Kill switch', hint: 'Не откатываться в direct при падении VPN/DNS. Полный kill switch на Android требует включить system Always-on VPN + «Block connections without VPN».' },
   ] },
   { title: 'Маршруты', items: [
     { k: 'bypass_ru', t: 'switch', label: 'Российские сайты напрямую', hint: 'Домены .ru, .рф, .su, Яндекс, VK и другие идут без прокси.' },
@@ -266,6 +267,10 @@ const SETTINGS_SCHEMA = [
   { title: 'Запуск', items: [
     { k: 'autostart', t: 'switch', label: 'Запускать вместе с Windows', hint: 'Окно сразу сворачивается в трей.' },
     { k: 'connect_on_start', t: 'switch', label: 'Подключаться при запуске' },
+  ] },
+  { title: 'Android per-app', items: [
+    { k: 'split_mode', t: 'select', label: 'Раздельное туннелирование', opts: [['off', 'Выключено'], ['allow', 'Только выбранные приложения'], ['disallow', 'Все кроме выбранных']], hint: 'Android addAllowedApplication / addDisallowedApplication. Vela всегда вне VPN.', androidOnly: true },
+    { k: 'split_apps', t: 'apps', label: 'Приложения', hint: 'Выберите пакеты. Применить после «Переподключить».', androidOnly: true },
   ] },
   { title: 'Оформление', items: [
     { k: 'festive', t: 'switch', label: 'Новогоднее оформление', hint: 'Снег, гирлянда и мягкие праздничные акценты. На VPN не влияет.' },
@@ -284,6 +289,7 @@ function buildSettings() {
     for (const it of g.items) {
       // Автозапуск реализован только для Windows (schtasks).
       if (it.k === 'autostart' && S.platform && S.platform !== 'windows') continue;
+      if (it.androidOnly && S.platform !== 'android') continue;
       const id = 'set-' + it.k;
       let ctl;
       const v = S.settings[it.k];
@@ -305,14 +311,34 @@ function buildSettings() {
       } else if (it.t === 'lines') {
         ctl = el('textarea', { id, rows: 3, spellcheck: 'false' }, (v || []).join('\n'));
         ctl.addEventListener('change', (e) => setSetting(it.k, e.target.value.split('\n').map((x) => x.trim()).filter(Boolean)));
+      } else if (it.t === 'apps') {
+        ctl = el('div', { class: 'app-list', id });
+        renderAppPicker(ctl, it.k, v || []);
       }
-      const stack = it.t === 'lines' || it.t === 'text';
+      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps';
       grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') },
         el('label', { for: id }, it.label), stack ? null : ctl, it.hint ? el('p', { class: 'hint', id: it.t === 'button' ? 'update-status' : null }, it.hint) : null, stack ? ctl : null));
     }
     root.append(grp);
   }
   root.append(el('div', { class: 'saved', id: 'saved' }, 'Сохранено'));
+}
+
+function renderAppPicker(root, key, selected) {
+  const selectedSet = new Set((S.settings[key] || selected || []).map((x) => String(x)));
+  root.replaceChildren(el('p', { class: 'hint' }, 'Загружаю список приложений…'));
+  invoke('installed_apps').then((apps) => {
+    root.replaceChildren();
+    if (!apps.length) { root.append(el('p', { class: 'hint' }, 'Нет приложений или нет доступа к списку.')); return; }
+    for (const app of apps) {
+      const input = el('input', { type: 'checkbox', checked: selectedSet.has(app.package) });
+      input.addEventListener('change', () => {
+        if (input.checked) selectedSet.add(app.package); else selectedSet.delete(app.package);
+        setSetting(key, [...selectedSet].sort());
+      });
+      root.append(el('label', { class: 'app-row' }, input, el('span', {}, app.name), el('code', { class: 'mono muted' }, app.package)));
+    }
+  }).catch((e) => { root.replaceChildren(el('p', { class: 'hint' }, 'Не удалось получить список: ' + msg(e))); });
 }
 
 async function setSetting(key, value) {
@@ -389,6 +415,18 @@ $('#error-copy').addEventListener('click', () => copy(S.status.message, 'Оши�
 $('#add').addEventListener('click', () => addFromText($('#paste').value));
 $('#paste').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) addFromText($('#paste').value); });
 $('#paste-clip').addEventListener('click', pasteFromClipboard);
+$('#qr').addEventListener('click', () => $('#qr-file').click());
+$('#qr-file').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const r = await invoke('import_qr_image', { data: Array.from(new Uint8Array(buf)) });
+    toast(r.message + (r.errors.length ? `. Пропущено: ${r.errors.length}` : ''));
+    await refresh();
+  } catch (err) { toast(msg(err), true); }
+  e.target.value = '';
+});
 
 // ───── ручной ввод: адрес, порт, логин, пароль ─────
 const dlg = $('#manual-dlg');

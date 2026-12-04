@@ -55,6 +55,8 @@ adb install -r dist\app-universal-debug.apk
 
 При первом подключении Android покажет системный запрос разрешения VPN. После согласия появится постоянное уведомление с кнопкой «Остановить».
 
+**Kill switch / always-on VPN.** В Vela включите `Kill switch`. Для полной гарантии включите в Android: **Настройки → Сеть и интернет → VPN → Vela → «Постоянное VPN»/Always-on VPN и «Блокировать соединения без VPN»/Block connections without VPN**. Приложение не может включить system always-on программно на Pixel.
+
 Иконки пересобираются из `assets/brand/logo-source.png` (нужны Pillow, numpy и scipy):
 
 ```bat
