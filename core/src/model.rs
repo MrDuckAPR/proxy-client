@@ -58,6 +58,8 @@ pub struct Settings {
     pub festive: bool,
     /// Kill switch: не откатываться в direct, если VPN/DNS не работает. Полный kill switch на Android требует system Always-on VPN + Block connections without VPN.
     pub kill_switch: bool,
+    /// P2 health-check: перед подключением выбрать сервер с минимальной TCP-задержкой.
+    pub auto_select_best: bool,
     /// Android per-app split tunneling.
     pub split_mode: SplitMode,
     /// Android package names. Собственный пакет Vela всегда вне VPN.
@@ -78,6 +80,7 @@ impl Default for Settings {
             connect_on_start: false,
             festive: true,
             kill_switch: false,
+            auto_select_best: false,
             split_mode: SplitMode::Off,
             split_apps: vec![],
         }

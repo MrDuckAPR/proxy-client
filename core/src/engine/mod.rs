@@ -12,6 +12,7 @@ mod routing;
 mod socks5;
 mod ss;
 mod tls;
+mod udp;
 mod trojan;
 mod vless;
 mod ws;

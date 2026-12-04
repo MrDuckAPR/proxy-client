@@ -25,7 +25,26 @@ pub async fn connect(app: &AppHandle) -> Result<(), String> {
             .and_then(|id| d.servers.iter().find(|s| s.id == id).cloned());
         (sel.or_else(|| d.servers.first().cloned()), d.settings.clone())
     };
-    let server = server.ok_or("Сначала добавьте сервер")?;
+        let mut server = server.ok_or("Сначала добавьте сервер")?;
+
+    // P2 health-check: TCP ping всех серверов и выбор лучшего для этого подключения.
+    if settings.auto_select_best {
+        let all = {
+            let d = st.data.lock().unwrap();
+            d.servers.clone()
+        };
+        if all.len() > 1 {
+            ping_all(app.clone()).await;
+            let pings = st.pings.lock().unwrap();
+            if let Some(best) = all.iter()
+                .filter_map(|s| pings.get(&s.id).and_then(|p| *p).map(|ms| (s.clone(), ms)))
+                .min_by_key(|(_, ms)| *ms)
+                .map(|(s, _)| s)
+            {
+                server = best;
+            }
+        }
+    }
 
     // Android: настоящий VpnService, запрос разрешения и TUN в Rust.
     #[cfg(target_os = "android")]

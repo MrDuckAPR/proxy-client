@@ -47,6 +47,11 @@ pub async fn open(server: &Server, host: &str, port: u16, settings: &Settings) -
     }
 }
 
+/// SOCKS5 UDP ASSOCIATE для UDP-реле через upstream-сервер типа `socks`.
+pub async fn open_udp(server: &Server) -> Result<super::udp::UdpAssociation, String> {
+    super::udp::UdpAssociation::open(server).await
+}
+
 pub async fn direct(host: &str, port: u16) -> Result<BoxStream, String> {
     let fut = TcpStream::connect((host, port));
     let stream = tokio::time::timeout(Duration::from_secs(15), fut)

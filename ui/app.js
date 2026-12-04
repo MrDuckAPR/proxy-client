@@ -257,6 +257,7 @@ const SETTINGS_SCHEMA = [
     { k: 'mixed_port', t: 'number', label: 'Локальный порт', hint: 'Прокси HTTP и SOCKS5 на 127.0.0.1. Нужен только в режиме «Только порт».' },
     { k: 'allow_lan', t: 'switch', label: 'Доступ из локальной сети', hint: 'Другие устройства смогут использовать этот прокси. Авторизации нет — включайте только в доверенной сети.' },
     { k: 'kill_switch', t: 'switch', label: 'Kill switch', hint: 'Не откатываться в direct при падении VPN/DNS. Полный kill switch на Android требует включить system Always-on VPN + «Block connections without VPN».' },
+    { k: 'auto_select_best', t: 'switch', label: 'Выбирать самый быстрый сервер', hint: 'Health-check перед подключением, автоматический выбор минимальной TCP-задержки.' },
   ] },
   { title: 'Маршруты', items: [
     { k: 'bypass_ru', t: 'switch', label: 'Российские сайты напрямую', hint: 'Домены .ru, .рф, .su, Яндекс, VK и другие идут без прокси.' },

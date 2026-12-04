@@ -22,8 +22,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
 
 const MTU: usize = 1500;
-const DNS_VIA_PROXY: &str = "1.1.1.1";
-const DNS_FALLBACK: &str = "1.1.1.1";
+const DNS_SERVERS: &[&str] = &["1.1.1.1", "2606:4700:4700::1111"];
 
 /// TUN-устройство, полученное из Android VpnService. Держит dup() дескриптора,
 /// поэтому сервис может закрыть свой ParcelFileDescriptor независимо.
@@ -386,10 +385,33 @@ pub async fn start_tun(
         let mut udp_read: netstack_smoltcp::udp::ReadHalf = udp_read;
         while let Some((data, local, remote)) = udp_read.next().await {
             if remote.port() != 53 {
-                let n = dropped.fetch_add(1, Ordering::Relaxed);
-                if n < 3 {
-                    dns_log(format!("UDP {remote} не поддерживается (только DNS)"));
-                }
+                let tx = dns_tx.clone();
+                let server = dns_server.clone();
+                let log = dns_log.clone();
+                let target_host = remote.ip().to_string();
+                let target_port = remote.port();
+                let dropped = dropped.clone();
+                tokio::spawn(async move {
+                    // P2 UDP through SOCKS5 UDP ASSOCIATE.
+                    if server.protocol == "socks" {
+                        match outbound::open_udp(&server).await {
+                            Ok(assoc) => {
+                                if let Err(e) = assoc.send_to(&target_host, target_port, &data).await {
+                                    log(format!("UDP {remote}: {e}"));
+                                    return;
+                                }
+                                match assoc.recv_timeout(Duration::from_secs(4)).await {
+                                    Ok((_, _, payload)) => { let _ = tx.send((payload, remote, local)); }
+                                    Err(e) => log(format!("UDP {remote}: {e}")),
+                                }
+                            }
+                            Err(e) => log(format!("UDP {remote}: {e}")),
+                        }
+                    } else {
+                        let n = dropped.fetch_add(1, Ordering::Relaxed);
+                        if n < 3 { log(format!("UDP {remote} не поддерживается для этого upstream")); }
+                    }
+                });
                 continue;
             }
             let tx = dns_tx.clone();
@@ -464,35 +486,65 @@ async fn dns_query(
 }
 
 async fn dns_tcp(server: &Server, settings: &Settings, query: &[u8]) -> Result<Vec<u8>, String> {
-    let mut stream = outbound::open(server, DNS_VIA_PROXY, 53, settings).await?;
     if query.len() > 65_535 {
         return Err("DNS-запрос слишком большой".into());
     }
     let mut framed = Vec::with_capacity(query.len() + 2);
     framed.extend_from_slice(&(query.len() as u16).to_be_bytes());
     framed.extend_from_slice(query);
-    stream.write_all(&framed).await.map_err(|e| e.to_string())?;
-
-    let mut len = [0u8; 2];
-    stream.read_exact(&mut len).await.map_err(|e| e.to_string())?;
-    let n = u16::from_be_bytes(len) as usize;
-    if n == 0 || n > 65_535 {
-        return Err("DNS: неверная длина ответа".into());
+    let mut last = "DNS: нет доступных серверов".to_string();
+    // IPv4 + IPv6 DNS, включая IPv6-only сети.
+    for dns in DNS_SERVERS {
+        let mut stream = match outbound::open(server, dns, 53, settings).await {
+            Ok(s) => s,
+            Err(e) => { last = e; continue; }
+        };
+        if let Err(e) = stream.write_all(&framed).await {
+            last = e.to_string();
+            continue;
+        }
+        let mut len = [0u8; 2];
+        if let Err(e) = stream.read_exact(&mut len).await {
+            last = e.to_string();
+            continue;
+        }
+        let n = u16::from_be_bytes(len) as usize;
+        if n == 0 || n > 65_535 {
+            last = "DNS: неверная длина ответа".into();
+            continue;
+        }
+        let mut resp = vec![0u8; n];
+        match stream.read_exact(&mut resp).await {
+            Ok(_) => return Ok(resp),
+            Err(e) => { last = e.to_string(); continue; }
+        }
     }
-    let mut resp = vec![0u8; n];
-    stream.read_exact(&mut resp).await.map_err(|e| e.to_string())?;
-    Ok(resp)
+    Err(last)
 }
 
 async fn dns_udp_direct(query: &[u8]) -> Result<Vec<u8>, String> {
-    let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
-    sock.connect((DNS_FALLBACK, 53)).await.map_err(|e| e.to_string())?;
-    sock.send(query).await.map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; 65_535];
-    let n = timeout(Duration::from_secs(4), sock.recv(&mut buf))
-        .await
-        .map_err(|_| "DNS: таймаут".to_string())?
-        .map_err(|e| e.to_string())?;
-    buf.truncate(n);
-    Ok(buf)
+    let mut last = "DNS: нет доступных серверов".to_string();
+    // IPv4 + IPv6 direct DNS, для IPv6-only сетей.
+    for dns in DNS_SERVERS {
+        let bind = if dns.contains(':') { "[::]:0" } else { "0.0.0.0:0" };
+        let sock = match tokio::net::UdpSocket::bind(bind).await {
+            Ok(s) => s,
+            Err(e) => { last = e.to_string(); continue; }
+        };
+        if let Err(e) = sock.connect((*dns, 53)).await {
+            last = e.to_string();
+            continue;
+        }
+        if let Err(e) = sock.send(query).await {
+            last = e.to_string();
+            continue;
+        }
+        let mut buf = vec![0u8; 65_535];
+        match timeout(Duration::from_secs(4), sock.recv(&mut buf)).await {
+            Ok(Ok(n)) => { buf.truncate(n); return Ok(buf); }
+            Ok(Err(e)) => last = e.to_string(),
+            Err(_) => last = "DNS: таймаут".into(),
+        }
+    }
+    Err(last)
 }
