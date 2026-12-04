@@ -3,7 +3,7 @@ use super::{relay, BoxStream, LogFn, Stats};
 use crate::model::{Server, Settings};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::watch;
 
 pub async fn serve(
@@ -44,9 +44,13 @@ pub async fn serve(
     if req[0] != 5 {
         return Err("SOCKS5: неверная версия запроса".into());
     }
+    if req[1] == 3 {
+        // P2 local SOCKS5 UDP ASSOCIATE.
+        return serve_udp(stream, server, settings, kill, req[3]).await;
+    }
     if req[1] != 1 {
         let _ = stream.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
-        return Err("SOCKS5: поддерживается только CONNECT".into());
+        return Err("SOCKS5: поддерживается CONNECT и UDP ASSOCIATE".into());
     }
 
     let (host, port) = read_addr(&mut stream, req[3]).await?;
@@ -65,6 +69,53 @@ pub async fn serve(
             Err(e)
         }
     }
+}
+
+async fn serve_udp(
+    mut stream: TcpStream,
+    server: Arc<Server>,
+    _settings: Arc<Settings>,
+    mut kill: watch::Receiver<bool>,
+    atyp: u8,
+) -> Result<(), String> {
+    // Клиентский advertised address можно игнорировать; ответы шлём `peer`, откуда пришёл UDP.
+    let _ = read_addr(&mut stream, atyp).await;
+    let udp = UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
+    let port = udp.local_addr().map_err(|e| e.to_string())?.port();
+    stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, (port >> 8) as u8, port as u8]).await.map_err(|e| e.to_string())?;
+
+    let mut assoc: Option<super::udp::UdpAssociation> = None;
+    let mut tcp = [0u8; 1];
+    let mut buf = vec![0u8; 65_535];
+    loop {
+        tokio::select! {
+            _ = kill.changed() => break,
+            r = stream.read(&mut tcp) => {
+                match r { Ok(0) | Err(_) => break, Ok(_) => {} }
+            }
+            r = udp.recv_from(&mut buf) => {
+                let Ok((n, peer)) = r else { continue };
+                let Ok((host, target_port, data)) = super::udp::parse_udp_packet(&buf[..n]) else { continue };
+                if server.protocol != "socks" { continue; }
+                if assoc.is_none() {
+                    match super::udp::UdpAssociation::open(&server).await {
+                        Ok(a) => assoc = Some(a),
+                        Err(_) => continue,
+                    }
+                }
+                let Some(a) = assoc.as_ref() else { continue };
+                if a.send_to(&host, target_port, &data).await.is_err() { continue; }
+                if let Ok((rhost, rport, payload)) = a.recv_timeout(tokio::time::Duration::from_secs(4)).await {
+                    let mut resp = vec![0, 0, 0];
+                    let _ = outbound::encode_addr(&mut resp, &rhost);
+                    resp.extend_from_slice(&rport.to_be_bytes());
+                    resp.extend_from_slice(&payload);
+                    let _ = udp.send_to(&resp, peer).await;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn read_addr(stream: &mut TcpStream, atyp: u8) -> Result<(String, u16), String> {
