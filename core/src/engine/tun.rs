@@ -302,7 +302,14 @@ pub async fn start_tun_windows(
     log: LogFn,
 ) -> Result<TunHandle, String> {
     const ADAPTER_NAME: &str = "Vela";
-    let dll = std::env::var("VELA_WINTUN_DLL").unwrap_or_else(|_| "wintun.dll".into());
+    let dll = if let Ok(dll) = std::env::var("VELA_WINTUN_DLL") {
+        dll
+    } else {
+        std::env::current_exe().ok()
+            .and_then(|p| p.parent().map(|p| p.join("wintun.dll")))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "wintun.dll".into())
+    };
     let wintun = unsafe { wintun::load_from_path(&dll) }.map_err(|e| format!("Wintun dll {dll}: {e}"))?;
     let adapter = match wintun::Adapter::open(&wintun, ADAPTER_NAME) {
         Ok(a) => a,
