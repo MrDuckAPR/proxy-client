@@ -2,107 +2,149 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Proxy Client</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141517">
+<title>Vela</title>
+<link rel="icon" type="image/png" href="logo-mark.png">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="festive.css">
 </head>
 <body data-state="disconnected">
-<div class="app">
+<div class="shell">
 
-  <aside class="hero" aria-label="Подключение">
-    <div class="hero-glow" aria-hidden="true"></div>
-
-    <button id="power" class="power" aria-label="Подключить">
-      <svg class="ring" viewBox="0 0 220 220" aria-hidden="true">
-        <circle class="ring-track" cx="110" cy="110" r="98"/>
-        <circle class="ring-arc" cx="110" cy="110" r="98" pathLength="100"/>
-      </svg>
-      <svg class="power-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M12 3v8.5" />
-        <path d="M6.6 6.9a7.5 7.5 0 1 0 10.8 0" />
-      </svg>
-    </button>
-
-    <div class="state">
-      <h1 id="state-title">Отключено</h1>
-      <p id="state-sub" class="muted">Добавьте сервер, чтобы начать</p>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <img src="logo-mark.png" alt="">
+      </span>
+      <span class="brand-text">
+        <b>Vela</b>
+        <small>приватная сеть</small>
+      </span>
     </div>
-
-    <div id="error-box" class="error-box" hidden>
-      <pre id="error-text"></pre>
-      <button id="error-copy" class="link">Скопировать ошибку</button>
-    </div>
-
-    <dl id="stats" class="stats" hidden>
-      <div><dt>Загрузка</dt><dd id="s-down">0 Б/с</dd></div>
-      <div><dt>Отдача</dt><dd id="s-up">0 Б/с</dd></div>
-      <div><dt>Скачано</dt><dd id="s-down-total">0 Б</dd></div>
-      <div><dt>Время</dt><dd id="s-time">00:00</dd></div>
-    </dl>
-
-    <div class="mode">
-      <div class="seg" role="radiogroup" aria-label="Режим работы" id="mode">
-        <button role="radio" data-mode="tun">Весь ПК</button>
-        <button role="radio" data-mode="system">Системный</button>
-        <button role="radio" data-mode="proxy">Только порт</button>
-      </div>
-      <p id="mode-hint" class="muted small"></p>
-      <button id="apply" class="apply" hidden>Переподключить с новыми настройками</button>
-    </div>
-  </aside>
-
-  <main class="main">
-    <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="servers" aria-selected="true">Серверы <span id="count" class="count"></span></button>
-      <button role="tab" data-tab="log" aria-selected="false">Журнал</button>
-      <button role="tab" data-tab="settings" aria-selected="false">Настройки</button>
-      <span class="tab-ind" id="tab-ind"></span>
+    <div class="top-actions">
+      <span id="conn-pill" class="conn-pill" data-state="disconnected">
+        <i aria-hidden="true"></i><span id="pill-text">Отключено</span>
+      </span>
       <span class="ver muted small" id="ver"></span>
-    </nav>
+    </div>
+  </header>
 
-    <section id="tab-servers" class="panel" role="tabpanel">
-      <div class="adder">
-        <textarea id="paste" rows="2" spellcheck="false"
-          placeholder="Ссылка на сервер, ссылка подписки или конфиг sing-box. Можно вставить сразу много ссылок."></textarea>
-        <div class="adder-actions">
+  <div class="app">
+
+    <aside class="hero" aria-label="Подключение">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <p class="eyebrow">Соединение</p>
+
+      <div class="hero-top">
+        <button id="power" class="power" aria-label="Подключить">
+          <svg class="ring" viewBox="0 0 220 220" aria-hidden="true">
+            <circle class="ring-track" cx="110" cy="110" r="98"/>
+            <circle class="ring-arc" cx="110" cy="110" r="98" pathLength="100"/>
+          </svg>
+          <svg class="power-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v8.5" />
+            <path d="M6.6 6.9a7.5 7.5 0 1 0 10.8 0" />
+          </svg>
+        </button>
+
+        <div class="state">
+          <h1 id="state-title">Отключено</h1>
+          <p id="state-sub" class="muted">Добавьте сервер, чтобы начать</p>
+        </div>
+      </div>
+
+      <div id="error-box" class="error-box" hidden>
+        <pre id="error-text"></pre>
+        <button id="error-copy" class="link">Скопировать ошибку</button>
+      </div>
+
+      <dl id="stats" class="stats" hidden>
+        <div><dt>Загрузка</dt><dd id="s-down">0 Б/с</dd></div>
+        <div><dt>Отдача</dt><dd id="s-up">0 Б/с</dd></div>
+        <div><dt>Скачано</dt><dd id="s-down-total">0 Б</dd></div>
+        <div><dt>Время</dt><dd id="s-time">00:00</dd></div>
+      </dl>
+
+      <div class="mode">
+        <p class="eyebrow small">Режим</p>
+        <div class="seg" role="radiogroup" aria-label="Режим работы" id="mode">
+          <button role="radio" data-mode="tun" disabled title="TUN пока не реализован в Rust-ядре">Весь ПК</button>
+          <button role="radio" data-mode="system">Системный</button>
+          <button role="radio" data-mode="proxy">Только порт</button>
+        </div>
+        <p id="mode-hint" class="muted small"></p>
+        <button id="apply" class="apply" hidden>Переподключить с новыми настройками</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="servers" aria-selected="true">Серверы <span id="count" class="count"></span></button>
+        <button role="tab" data-tab="log" aria-selected="false">Журнал</button>
+        <button role="tab" data-tab="settings" aria-selected="false">Настройки</button>
+        <span class="tab-ind" id="tab-ind"></span>
+      </nav>
+
+      <section id="tab-servers" class="panel" role="tabpanel">
+        <div class="panel-head">
+          <div>
+            <h2>Ваши серверы</h2>
+            <p class="muted small">Ссылка, подписка или ручные данные — всё в одном месте.</p>
+          </div>
+          <div class="panel-actions">
+            <button id="ping" class="btn ghost">Проверить задержку</button>
+            <button id="manual" class="btn">Добавить</button>
+          </div>
+        </div>
+
+        <div class="adder">
+          <textarea id="paste" rows="2" spellcheck="false"
+            placeholder="Вставьте ссылку на сервер, подписку или JSON. Можно сразу несколько."></textarea>
           <button id="add" class="btn primary">Добавить</button>
-          <button id="paste-clip" class="btn">Из буфера</button>
-          <button id="manual" class="btn">Вручную</button>
         </div>
-      </div>
+        <div class="adder-actions">
+          <button id="paste-clip" class="btn ghost">Из буфера</button>
+          <span class="muted small">Поддерживаются VLESS, Trojan, Shadowsocks, SOCKS5, HTTP(S).</span>
+        </div>
 
-      <div class="toolbar">
-        <div id="chips" class="chips" role="group" aria-label="Источник серверов"></div>
-        <div class="toolbar-right">
+        <div class="toolbar">
+          <div id="chips" class="chips" role="group" aria-label="Источник серверов"></div>
           <button id="sort" class="btn ghost" aria-pressed="false">По задержке</button>
-          <button id="ping" class="btn ghost">Проверить задержку</button>
         </div>
-      </div>
 
-      <div id="sub-info" class="sub-info" hidden></div>
-      <ul id="list" class="list"></ul>
-      <div id="empty" class="empty" hidden>
-        <h2>Серверов пока нет</h2>
-        <p class="muted">Поддерживаются vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, socks5:// и подписки. Reality, WebSocket и gRPC тоже работают.</p>
-        <button id="empty-paste" class="btn primary">Вставить из буфера</button>
-        <button id="empty-manual" class="btn">Ввести адрес, порт, логин и пароль</button>
-      </div>
-    </section>
-
-    <section id="tab-log" class="panel" role="tabpanel" hidden>
-      <div class="toolbar">
-        <p class="muted small">Здесь видно, что делает ядро. Если что-то не работает, скопируйте журнал и покажите его.</p>
-        <div class="toolbar-right">
-          <button id="log-copy" class="btn">Скопировать</button>
-          <button id="log-clear" class="btn ghost">Очистить</button>
+        <div id="sub-info" class="sub-info" hidden></div>
+        <ul id="list" class="list"></ul>
+        <div id="empty" class="empty" hidden>
+          <span class="empty-mark" aria-hidden="true"><img src="logo-mark.png" alt=""></span>
+          <h2>Серверов пока нет</h2>
+          <p class="muted">Поддерживаются vless:// (TCP/TLS/WS), trojan:// (TLS/WS), ss:// (AEAD), socks5://, http(s):// и подписки. VMess, Hysteria2, TUIC, Reality и gRPC пока не реализованы.</p>
+          <div class="empty-actions">
+            <button id="empty-paste" class="btn primary">Вставить из буфера</button>
+            <button id="empty-manual" class="btn">Ввести вручную</button>
+          </div>
         </div>
-      </div>
-      <pre id="log" class="log" tabindex="0"></pre>
-    </section>
+      </section>
 
-    <section id="tab-settings" class="panel settings" role="tabpanel" hidden></section>
-  </main>
+      <section id="tab-log" class="panel" role="tabpanel" hidden>
+        <div class="panel-head">
+          <div>
+            <h2>Журнал ядра</h2>
+            <p class="muted small">Здесь видно каждое действие VPN. При ошибке скопируйте журнал.</p>
+          </div>
+          <div class="panel-actions">
+            <button id="log-copy" class="btn">Скопировать</button>
+            <button id="log-clear" class="btn ghost">Очистить</button>
+          </div>
+        </div>
+        <pre id="log" class="log" tabindex="0"></pre>
+      </section>
+
+      <section id="tab-settings" class="panel settings" role="tabpanel" hidden></section>
+    </main>
+  </div>
 </div>
+
 <dialog id="manual-dlg" class="dlg" aria-labelledby="m-title">
   <h2 id="m-title">Прокси вручную</h2>
   <p class="muted small">Для данных от поставщика: адрес, порт, логин и пароль. Можно вставить строку целиком в поле «Адрес», например <span class="mono">1.2.3.4:1080:логин:пароль</span>, и поля заполнятся сами.</p>
@@ -141,6 +183,7 @@
   </div>
 </dialog>
 <div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="festive.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -9,3 +9,26 @@ serde_json = "1"
 base64 = "0.22"
 url = "2"
 percent-encoding = "2"
+
+# Собственный движок (без sing-box/Xray/Go).
+tokio = { version = "1", features = ["net", "io-util", "sync", "time", "macros", "rt"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "0.26"
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+sha1 = "0.10"
+sha2 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+hex = "0.4"
+regex = "1"
+
+# Android TUN: собственный netstack на smoltcp + raw fd из VpnService.
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+netstack-smoltcp = "0.2.5"

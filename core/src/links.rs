@@ -58,7 +58,10 @@ fn get<'a>(q: &'a Q, keys: &[&str]) -> Option<&'a str> {
 }
 
 fn truthy(v: Option<&str>) -> bool {
-    matches!(v, Some("1") | Some("true") | Some("True"))
+    match v {
+        Some(s) => s == "1" || s.eq_ignore_ascii_case("true"),
+        None => false,
+    }
 }
 
 fn url_host(u: &Url) -> Result<(String, u16), String> {
@@ -126,7 +129,7 @@ fn transport_block(q: &Q, net: &str) -> Result<Option<Value>, String> {
     let path = get(q, &["path"]).map(dec);
     let host = get(q, &["host"]).map(dec);
     match net {
-        "" | "tcp" | "raw" => Ok(None),
+        "" | "tcp" | "raw" | "none" => Ok(None),
         "ws" | "websocket" => {
             let mut p = path.unwrap_or_else(|| "/".into());
             let mut t = Map::new();
@@ -166,7 +169,7 @@ fn transport_block(q: &Q, net: &str) -> Result<Option<Value>, String> {
             Ok(Some(t))
         }
         other => Err(format!(
-            "транспорт «{}» не поддерживается ядром sing-box (поддерживаются tcp, ws, grpc, http, httpupgrade)",
+            "неизвестный транспорт «{}» (поддерживаются tcp, ws, grpc, http, httpupgrade)",
             other
         )),
     }

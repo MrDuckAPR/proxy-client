@@ -5,7 +5,6 @@ use std::{
     sync::{atomic::AtomicU64, Mutex},
 };
 use tauri::{AppHandle, Emitter};
-use tokio::sync::oneshot;
 use vpn_core::{Mode, Server, Settings};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -42,10 +41,9 @@ pub struct Status {
 
 /// Запущенное ядро.
 pub struct Running {
-    pub stop: Option<oneshot::Sender<()>>,
-    pub done: oneshot::Receiver<()>,
-    pub gen: u64,
-    pub system_proxy: bool,
+    pub engine: vpn_core::engine::EngineHandle,
+    /// Режим «Системный»: сохранённое состояние прокси для восстановления.
+    pub system_proxy: Option<crate::sys::ProxyBackup>,
     #[allow(dead_code)]
     pub mode: Mode,
 }
@@ -62,10 +60,44 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(dir: PathBuf) -> Self {
-        let data = std::fs::read_to_string(dir.join("data.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Data>(&t).ok())
-            .unwrap_or_default();
+        let path = dir.join("data.json");
+        let mut data = match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                // PowerShell `Set-Content -Encoding UTF8` добавляет BOM.
+                let text = text.trim_start_matches('\u{feff}');
+                match serde_json::from_str::<Data>(text) {
+                    Ok(data) => data,
+                    Err(_) => {
+                        // Не затираем повреждённый файл молча: оставляем копию.
+                        let _ = std::fs::copy(&path, dir.join("data.json.broken"));
+                        Data::default()
+                    }
+                }
+            }
+            Err(_) => Data::default(),
+        };
+        #[cfg(target_os = "android")]
+        {
+            // На Android «TUN» — это настоящий VpnService, а системного прокси нет.
+            if data.settings.mode == Mode::System {
+                data.settings.mode = Mode::Tun;
+            }
+        }
+        #[cfg(all(not(windows), not(target_os = "android")))]
+        {
+            // TUN пока не реализован на этой платформе.
+            if data.settings.mode == Mode::Tun {
+                data.settings.mode = Mode::Proxy;
+            }
+            if data.settings.mode == Mode::System {
+                data.settings.mode = Mode::Proxy;
+            }
+        }
+        #[cfg(windows)]
+        if data.settings.mode == Mode::Tun {
+            // TUN на Windows ещё не реализован: не оставляем нерабочий режим.
+            data.settings.mode = Mode::System;
+        }
         Self {
             dir,
             data: Mutex::new(data),
@@ -88,11 +120,6 @@ impl AppState {
                 let _ = std::fs::rename(&tmp, self.dir.join("data.json"));
             }
         }
-    }
-
-    pub fn recent_logs(&self, n: usize) -> Vec<String> {
-        let l = self.logs.lock().unwrap();
-        l.iter().rev().take(n).rev().cloned().collect()
     }
 }
 

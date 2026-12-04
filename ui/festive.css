@@ -1,0 +1,66 @@
+/* Новогоднее оформление: снег и гирлянда. Включается в настройках. */
+.festive {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  overflow: hidden;
+  pointer-events: none;
+}
+.festive[hidden] { display: none !important; }
+.festive-snow {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.festive-garland {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 58px;
+  overflow: visible;
+  opacity: .82;
+}
+.garland-wire {
+  fill: none;
+  stroke: color-mix(in srgb, var(--muted) 42%, transparent);
+  stroke-width: 1;
+}
+.garland-bulb {
+  fill: currentColor;
+  opacity: .62;
+  filter: drop-shadow(0 0 3px currentColor);
+  animation: bulb-twinkle 3.2s ease-in-out infinite;
+}
+@keyframes bulb-twinkle {
+  0%, 100% { opacity: .42; }
+  50% { opacity: .95; }
+}
+
+/* Мягкие праздничные акценты — палитра остаётся тёмной и спокойной. */
+body.festive-on .brand-mark img {
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, .45)) drop-shadow(0 0 9px rgba(178, 220, 255, .16));
+}
+body.festive-on .tab-ind {
+  background: linear-gradient(90deg, #9ed8ff, #ffd28a, #8bf0c0);
+}
+body.festive-on .hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(280px 150px at 50% 0, rgba(158, 216, 255, .07), transparent 72%),
+    radial-gradient(220px 120px at 100% 100%, rgba(255, 210, 138, .045), transparent 74%);
+}
+
+@media (max-width: 760px) {
+  .festive-garland { height: 46px; opacity: .74; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .garland-bulb { animation: none; opacity: .7; }
+}

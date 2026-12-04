@@ -1,73 +1,45 @@
-//! Запуск и остановка sing-box, статистика трафика, проверка задержки.
+//! Запуск/остановка собственного Rust-ядра, статистика трафика, проверка задержки.
 
 use crate::state::*;
 use crate::sys;
 use serde::Serialize;
-use std::{
-    process::Stdio,
-    sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
-        Arc,
-    },
-    time::{Duration, Instant},
-};
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, BufReader},
-    sync::oneshot,
-};
-use vpn_core::{build_config, ConfigOptions, Mode};
-
-/// Убирает ANSI-цвета (ESC [ ... буква) из строк журнала.
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' && it.peek() == Some(&'[') {
-            it.next();
-            while let Some(&n) = it.peek() {
-                it.next();
-                if n.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn pipe_logs<R: AsyncRead + Unpin + Send + 'static>(app: AppHandle, r: R) {
-    tauri::async_runtime::spawn(async move {
-        let mut lines = BufReader::new(r).lines();
-        while let Ok(Some(l)) = lines.next_line().await {
-            let st = app.state::<AppState>();
-            push_log(&app, &st, strip_ansi(&l));
-        }
-    });
-}
-
-fn free_port() -> Option<u16> {
-    std::net::TcpListener::bind(("127.0.0.1", 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port())
-}
-
-fn port_free(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
-
-fn random_secret() -> String {
-    rand::random::<[u8; 12]>().iter().map(|b| format!("{:02x}", b)).collect()
-}
+use vpn_core::engine;
+use vpn_core::{Mode, Server, Settings};
 
 pub async fn connect(app: &AppHandle) -> Result<(), String> {
     let st = app.state::<AppState>();
     let mut run = st.run.lock().await;
-    if run.is_some() {
+    if run.is_some() || st.status.lock().unwrap().state == "connected" {
         return Ok(());
     }
+
+    let (server, settings) = {
+        let d = st.data.lock().unwrap();
+        let sel = d
+            .selected
+            .clone()
+            .and_then(|id| d.servers.iter().find(|s| s.id == id).cloned());
+        (sel.or_else(|| d.servers.first().cloned()), d.settings.clone())
+    };
+    let server = server.ok_or("Сначала добавьте сервер")?;
+
+    // Android: настоящий VpnService, запрос разрешения и TUN в Rust.
+    #[cfg(target_os = "android")]
+    if settings.mode == Mode::Tun {
+        set_status(app, &st, "connecting", "Открываем системный запрос VPN…");
+        if let Err(e) = crate::android::start_vpn(&server, &settings) {
+            set_status(app, &st, "error", e.clone());
+            return Err(e);
+        }
+        return Ok(());
+    }
+
     set_status(app, &st, "connecting", "Подключаем…");
-    match start(app, &st).await {
+    match start(app, &st, server, settings).await {
         Ok(r) => {
             *run = Some(r);
             Ok(())
@@ -79,138 +51,75 @@ pub async fn connect(app: &AppHandle) -> Result<(), String> {
     }
 }
 
-async fn start(app: &AppHandle, st: &AppState) -> Result<Running, String> {
-    let (server, mut settings) = {
-        let d = st.data.lock().unwrap();
-        let sel = d.selected.clone().and_then(|id| d.servers.iter().find(|s| s.id == id).cloned());
-        (sel.or_else(|| d.servers.first().cloned()), d.settings.clone())
-    };
-    let server = server.ok_or("Сначала добавьте сервер")?;
-
-    if !port_free(settings.mixed_port) {
-        return Err(format!(
-            "Порт {} занят другой программой. Укажите другой порт в настройках.",
-            settings.mixed_port
-        ));
+async fn start(
+    app: &AppHandle,
+    st: &AppState,
+    server: Server,
+    settings: Settings,
+) -> Result<Running, String> {
+    #[cfg(not(target_os = "android"))]
+    if settings.mode == Mode::Tun {
+        return Err(
+            "TUN-режим в Rust-ядре ещё не реализован. Выберите «Системный прокси» или «Только локальный прокси» в настройках."
+                .into(),
+        );
     }
-    let api_port = free_port().ok_or("Не удалось выбрать свободный порт")?;
-    let secret = random_secret();
 
-    // Сам клиент ходит мимо туннеля: подписки и проверка задержки не зацикливаются.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(n) = exe.file_name().and_then(|n| n.to_str()) {
-            settings.direct_processes.push(n.to_string());
+    let log_app = app.clone();
+    let log: engine::LogFn = Arc::new(move |line| {
+        let st = log_app.state::<AppState>();
+        push_log(&log_app, &st, line);
+    });
+
+    let engine = engine::start(server.clone(), settings.clone(), log).await?;
+
+    let mut system_proxy = None;
+    if settings.mode == Mode::System {
+        match sys::set_system_proxy(settings.mixed_port, &st.dir) {
+            Ok(backup) => system_proxy = Some(backup),
+            Err(e) => {
+                engine.stop().await;
+                return Err(e);
+            }
         }
     }
-    let config = build_config(&server, &settings, &ConfigOptions { api_port, api_secret: secret.clone() });
-    let cfg_path = st.dir.join("config.json");
-    std::fs::write(&cfg_path, serde_json::to_string_pretty(&config).unwrap())
-        .map_err(|e| format!("не удалось записать конфиг: {e}"))?;
 
-    let exe = sys::ensure_core(&st.dir)?;
-    push_log(app, st, format!("— запуск: {} ({}), режим {:?}", server.name, server.protocol, settings.mode));
-
-    let mut cmd = tokio::process::Command::new(&exe);
-    cmd.arg("run")
-        .arg("-c")
-        .arg(&cfg_path)
-        .arg("-D")
-        .arg(&st.dir)
-        .current_dir(exe.parent().unwrap())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить ядро: {e}"))?;
-    if let Some(o) = child.stdout.take() {
-        pipe_logs(app.clone(), o);
-    }
-    if let Some(e) = child.stderr.take() {
-        pipe_logs(app.clone(), e);
-    }
+    push_log(
+        app,
+        st,
+        format!(
+            "— запуск: {} ({}), режим {:?}, порт {}",
+            server.name, server.protocol, settings.mode, settings.mixed_port
+        ),
+    );
+    set_status(app, st, "connected", server.name.clone());
 
     let gen = st.generation.fetch_add(1, SeqCst) + 1;
-    let exited = Arc::new(AtomicBool::new(false));
-    let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let (done_tx, done_rx) = oneshot::channel::<()>();
-    let system_proxy = settings.mode == Mode::System;
+    let stats = engine.stats.clone();
+    let traffic_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        traffic_loop(traffic_app, stats, gen).await;
+    });
 
-    {
-        let app = app.clone();
-        let exited = exited.clone();
-        tauri::async_runtime::spawn(async move {
-            let stopped = tokio::select! {
-                _ = child.wait() => false,
-                _ = stop_rx => { let _ = child.kill().await; true }
-            };
-            exited.store(true, SeqCst);
-            if !stopped {
-                // ядро упало само
-                let st = app.state::<AppState>();
-                let mut run = st.run.lock().await;
-                if run.as_ref().map(|r| r.gen) == Some(gen) {
-                    let sys_proxy = run.as_ref().map(|r| r.system_proxy).unwrap_or(false);
-                    *run = None;
-                    st.generation.fetch_add(1, SeqCst);
-                    if sys_proxy {
-                        sys::clear_system_proxy();
-                    }
-                    let tail = st.recent_logs(4).join("\n");
-                    set_status(&app, &st, "error", format!("Ядро остановилось.\n{tail}"));
-                }
-            }
-            let _ = done_tx.send(());
-        });
-    }
-
-    // ждём, пока ядро поднимет локальный API
-    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
-    let url = format!("http://127.0.0.1:{api_port}/version");
-    let started = Instant::now();
-    loop {
-        if exited.load(SeqCst) {
-            if system_proxy {
-                sys::clear_system_proxy();
-            }
-            let tail = st.recent_logs(5).join("\n");
-            return Err(format!("Ядро не запустилось.\n{tail}"));
-        }
-        if client.get(&url).bearer_auth(&secret).send().await.map(|r| r.status().is_success()).unwrap_or(false) {
-            break;
-        }
-        if started.elapsed() > Duration::from_secs(20) {
-            let _ = stop_tx.send(());
-            let _ = done_rx.await;
-            if system_proxy {
-                sys::clear_system_proxy();
-            }
-            return Err("Ядро слишком долго запускается. Загляните в журнал.".into());
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-
-    set_status(app, st, "connected", server.name.clone());
-    {
-        let app = app.clone();
-        let secret = secret.clone();
-        tauri::async_runtime::spawn(async move { traffic_loop(app, api_port, secret, gen).await });
-    }
-    Ok(Running { stop: Some(stop_tx), done: done_rx, gen, system_proxy, mode: settings.mode })
+    Ok(Running {
+        engine,
+        system_proxy,
+        mode: settings.mode,
+    })
 }
 
 pub async fn disconnect(app: &AppHandle) {
     let st = app.state::<AppState>();
+    #[cfg(target_os = "android")]
+    crate::android::stop_vpn();
     let mut run = st.run.lock().await;
-    if let Some(mut r) = run.take() {
+    if let Some(r) = run.take() {
         st.generation.fetch_add(1, SeqCst);
-        if let Some(tx) = r.stop.take() {
-            let _ = tx.send(());
-        }
-        let _ = r.done.await;
-        if r.system_proxy {
-            sys::clear_system_proxy();
+        let system_proxy = r.system_proxy;
+        r.engine.stop().await;
+        if let Some(backup) = system_proxy {
+            sys::restore_system_proxy(backup);
+            sys::remove_proxy_marker(&st.dir);
         }
         push_log(app, &st, "— отключено");
     }
@@ -225,9 +134,7 @@ struct Traffic {
     down_total: u64,
 }
 
-async fn traffic_loop(app: AppHandle, api_port: u16, secret: String, gen: u64) {
-    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
-    let url = format!("http://127.0.0.1:{api_port}/connections");
+async fn traffic_loop(app: AppHandle, stats: Arc<engine::Stats>, gen: u64) {
     let mut last: Option<(u64, u64, Instant)> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -235,13 +142,10 @@ async fn traffic_loop(app: AppHandle, api_port: u16, secret: String, gen: u64) {
         if st.generation.load(SeqCst) != gen {
             break;
         }
-        let Ok(resp) = client.get(&url).bearer_auth(&secret).send().await else { continue };
-        let Ok(text) = resp.text().await else { continue };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
-        let up = v["uploadTotal"].as_u64().unwrap_or(0);
-        let down = v["downloadTotal"].as_u64().unwrap_or(0);
+        let up = stats.up();
+        let down = stats.down();
         let now = Instant::now();
-        let (us, ds) = match last {
+        let (up_speed, down_speed) = match last {
             Some((lu, ld, t)) => {
                 let dt = now.duration_since(t).as_secs_f64().max(0.2);
                 (
@@ -252,7 +156,15 @@ async fn traffic_loop(app: AppHandle, api_port: u16, secret: String, gen: u64) {
             None => (0, 0),
         };
         last = Some((up, down, now));
-        let _ = app.emit("traffic", Traffic { up_speed: us, down_speed: ds, up_total: up, down_total: down });
+        let _ = app.emit(
+            "traffic",
+            Traffic {
+                up_speed,
+                down_speed,
+                up_total: up,
+                down_total: down,
+            },
+        );
     }
 }
 
@@ -262,9 +174,16 @@ struct PingEvent {
     ms: Option<u32>,
 }
 
-/// TCP-задержка до серверов. Для UDP-протоколов (Hysteria2, TUIC) замер не делается.
+/// TCP-задержка до серверов. Для UDP/QUIC-протоколов замер не делается.
 pub async fn ping_all(app: AppHandle) {
-    let servers = { app.state::<AppState>().data.lock().unwrap().servers.clone() };
+    let servers = {
+        app.state::<AppState>()
+            .data
+            .lock()
+            .unwrap()
+            .servers
+            .clone()
+    };
     let sem = Arc::new(tokio::sync::Semaphore::new(16));
     let mut tasks = vec![];
     for s in servers {
@@ -272,7 +191,9 @@ pub async fn ping_all(app: AppHandle) {
         let sem = sem.clone();
         tasks.push(tauri::async_runtime::spawn(async move {
             let _permit = sem.acquire().await;
-            let ms = if matches!(s.protocol.as_str(), "hysteria2" | "tuic" | "wireguard") || s.address.is_empty() {
+            let ms = if matches!(s.protocol.as_str(), "hysteria2" | "tuic" | "wireguard")
+                || s.address.is_empty()
+            {
                 None
             } else {
                 let t = Instant::now();
@@ -286,7 +207,11 @@ pub async fn ping_all(app: AppHandle) {
                     _ => None,
                 }
             };
-            app.state::<AppState>().pings.lock().unwrap().insert(s.id.clone(), ms);
+            app.state::<AppState>()
+                .pings
+                .lock()
+                .unwrap()
+                .insert(s.id.clone(), ms);
             let _ = app.emit("ping", PingEvent { id: s.id, ms });
         }));
     }

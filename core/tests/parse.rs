@@ -95,22 +95,6 @@ fn singbox_json_import() {
 }
 
 #[test]
-fn config_shape() {
-    let s = parse_link("trojan://p@a.example.com:443#A").unwrap();
-    let mut set = Settings::default();
-    set.direct_processes = vec!["steam.exe".into()];
-    set.direct_domains = vec!["example.org".into(), "full:x.y.z".into()];
-    set.bypass_ru = true;
-    let c = build_config(&s, &set, &ConfigOptions { api_port: 9097, api_secret: "s".into() });
-    assert_eq!(c["inbounds"][0]["type"], "tun");
-    assert_eq!(c["outbounds"][0]["tag"], "proxy");
-    assert_eq!(c["route"]["final"], "proxy");
-    set.mode = Mode::System;
-    let c = build_config(&s, &set, &ConfigOptions { api_port: 9097, api_secret: "s".into() });
-    assert_eq!(c["inbounds"][0]["set_system_proxy"], true);
-}
-
-#[test]
 fn subscription_url_detection() {
     assert!(is_subscription_url("https://sub.example.com/api/v1/abc123"));
     assert!(is_subscription_url("https://example.com/?token=1"));
@@ -161,4 +145,27 @@ fn https_default_port_is_kept() {
     assert_eq!(s.port, 443);
     let s = parse_link("http://u:p@1.2.3.4:80#h").unwrap();
     assert_eq!(s.port, 80);
+}
+
+#[test]
+fn truthy_is_case_insensitive() {
+    let s = parse_link("hy2://pw@h.example.com:443?insecure=TRUE#hy").unwrap();
+    assert_eq!(s.outbound["tls"]["insecure"], true);
+    let s = parse_link("trojan://p@t.example.com:443?allowInsecure=1#tr").unwrap();
+    assert_eq!(s.outbound["tls"]["insecure"], true);
+}
+
+#[test]
+fn none_transport_is_plain_tcp() {
+    let s = parse_link("vless://u@h.com:443?type=none&security=tls#x").unwrap();
+    assert!(s.outbound.get("transport").is_none());
+    assert_eq!(s.outbound["tls"]["enabled"], true);
+}
+
+#[test]
+fn settings_validate() {
+    let mut s = Settings::default();
+    assert!(s.validate().is_ok());
+    s.mixed_port = 80;
+    assert!(s.validate().is_err());
 }

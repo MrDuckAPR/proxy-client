@@ -1,0 +1,433 @@
+//! Android TUN: пакеты из VpnService превращаем в TCP-потоки и гоним через
+//! обычный outbound-стек. UDP поддерживается только для DNS (порт 53):
+//! DNS уходит через прокси или напрямую для direct-доменов, ответы кэшируются
+//! для маршрутизации TCP по домену; остальной UDP отбрасывается.
+
+use super::dns::{self, DomainCache};
+use super::{outbound, relay, BoxStream, LogFn, Stats};
+use crate::model::{Server, Settings};
+use futures_util::{SinkExt, StreamExt};
+use netstack_smoltcp::{StackBuilder, TcpListener};
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::os::fd::{AsRawFd, RawFd};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{ready, Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{timeout, Duration};
+
+const MTU: usize = 1500;
+const DNS_VIA_PROXY: &str = "1.1.1.1";
+const DNS_FALLBACK: &str = "1.1.1.1";
+
+/// TUN-устройство, полученное из Android VpnService. Держит dup() дескриптора,
+/// поэтому сервис может закрыть свой ParcelFileDescriptor независимо.
+struct Fd(RawFd);
+
+impl AsRawFd for Fd {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0
+    }
+}
+
+impl Drop for Fd {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.0);
+        }
+    }
+}
+
+struct TunDevice {
+    inner: tokio::io::unix::AsyncFd<Fd>,
+}
+
+impl TunDevice {
+    fn new(raw: RawFd) -> io::Result<Self> {
+        let fd = unsafe { libc::dup(raw) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            let e = io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            let e = io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+        // SAFETY: fd принадлежит Fd и не закрывается, пока живёт AsyncFd.
+        Ok(Self {
+            inner: unsafe {
+                tokio::io::unix::AsyncFd::register_with_interest(
+                    Fd(fd),
+                    Interest::READABLE | Interest::WRITABLE,
+                )
+            }?,
+        })
+    }
+}
+
+impl AsyncRead for TunDevice {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        loop {
+            let mut guard = match ready!(self.inner.poll_read_ready_mut(cx)) {
+                Ok(g) => g,
+                Err(e) => return Poll::Ready(Err(e)),
+            };
+            let dst = buf.initialize_unfilled();
+            let res = guard.try_io(|inner| {
+                let n = unsafe {
+                    libc::read(inner.get_ref().0, dst.as_mut_ptr().cast(), dst.len())
+                };
+                if n < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(n as usize)
+                }
+            });
+            match res {
+                Ok(Ok(0)) => return Poll::Ready(Ok(())),
+                Ok(Ok(n)) => {
+                    buf.advance(n);
+                    return Poll::Ready(Ok(()));
+                }
+                Ok(Err(e)) => return Poll::Ready(Err(e)),
+                Err(_would_block) => continue,
+            }
+        }
+    }
+}
+
+impl AsyncWrite for TunDevice {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        loop {
+            let mut guard = match ready!(self.inner.poll_write_ready_mut(cx)) {
+                Ok(g) => g,
+                Err(e) => return Poll::Ready(Err(e)),
+            };
+            let res = guard.try_io(|inner| {
+                let n = unsafe {
+                    libc::write(inner.get_ref().0, buf.as_ptr().cast(), buf.len())
+                };
+                if n < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(n as usize)
+                }
+            });
+            match res {
+                Ok(r) => return Poll::Ready(r),
+                Err(_would_block) => continue,
+            }
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+pub struct TunHandle {
+    pub stats: Arc<Stats>,
+    stop: Option<oneshot::Sender<()>>,
+    kill: watch::Sender<bool>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl TunHandle {
+    pub async fn stop(mut self) {
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.kill.send(true);
+        let tasks = std::mem::take(&mut self.tasks);
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+}
+
+/// Запустить VPN-стек поверх файлового дескриптора TUN.
+pub async fn start_tun(
+    raw_fd: RawFd,
+    server: Server,
+    settings: Settings,
+    log: LogFn,
+) -> Result<TunHandle, String> {
+    let device = TunDevice::new(raw_fd).map_err(|e| format!("TUN: {e}"))?;
+
+    let (stack, runner, udp, tcp) = StackBuilder::default()
+        .enable_tcp(true)
+        .enable_udp(true)
+        .enable_icmp(true)
+        .stack_buffer_size(1024)
+        .tcp_buffer_size(1024)
+        .udp_buffer_size(1024)
+        .tcp_recv_buffer_size(1 << 20)
+        .tcp_send_buffer_size(1 << 20)
+        .mtu(MTU)
+        .build()
+        .map_err(|e| format!("netstack: {e}"))?;
+    let runner = runner.ok_or("netstack: нет TCP-runner")?;
+    let tcp = tcp.ok_or("netstack: нет TCP-listener")?;
+    let udp = udp.ok_or("netstack: нет UDP-сокета")?;
+
+    let stats = Arc::new(Stats::default());
+    let dns_cache = Arc::new(Mutex::new(DomainCache::default()));
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let (kill_tx, kill_rx) = watch::channel(false);
+    let mut tasks = Vec::new();
+
+    let runner_log = log.clone();
+    tasks.push(tokio::spawn(async move {
+        if let Err(e) = runner.await {
+            runner_log(format!("netstack остановлен: {e}"));
+        }
+    }));
+
+    let (mut tun_read, mut tun_write) = tokio::io::split(device);
+    let (mut stack_sink, mut stack_stream) = stack.split();
+
+    let up_log = log.clone();
+    tasks.push(tokio::spawn(async move {
+        while let Some(pkt) = stack_stream.next().await {
+            match pkt {
+                Ok(pkt) => {
+                    if let Err(e) = tun_write.write_all(&pkt).await {
+                        up_log(format!("TUN запись: {e}"));
+                        break;
+                    }
+                }
+                Err(e) => up_log(format!("netstack: {e}")),
+            }
+        }
+    }));
+
+    let down_log = log.clone();
+    tasks.push(tokio::spawn(async move {
+        let mut buf = vec![0u8; 65_536];
+        loop {
+            match tun_read.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if stack_sink.send(buf[..n].to_vec()).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    down_log(format!("TUN чтение: {e}"));
+                    break;
+                }
+            }
+        }
+    }));
+
+    let server = Arc::new(server);
+    let settings = Arc::new(settings);
+
+    // TCP: каждое соединение из TUN открываем через выбранный сервер.
+    let tcp_server = server.clone();
+    let tcp_settings = settings.clone();
+    let tcp_stats = stats.clone();
+    let tcp_cache = dns_cache.clone();
+    let tcp_log = log.clone();
+    tasks.push(tokio::spawn(async move {
+        let mut tcp_listener: TcpListener = tcp;
+        loop {
+            let next = tokio::select! {
+                _ = &mut stop_rx => break,
+                next = tcp_listener.next() => next,
+            };
+            let Some((stream, local, remote)) = next else { break };
+            let server = tcp_server.clone();
+            let settings = tcp_settings.clone();
+            let stats = tcp_stats.clone();
+            let cache = tcp_cache.clone();
+            let log = tcp_log.clone();
+            let kill = kill_rx.clone();
+            tokio::spawn(async move {
+                // Приложение уже резолвило имя через наш DNS: берём домен из
+                // кэша, чтобы direct/proxy-списки работали по имени, а не по IP.
+                let ip = canonical_ip(remote.ip());
+                let target = SocketAddr::new(ip, remote.port());
+                let domains = cache.lock().unwrap().lookup_all(ip);
+                let host = domains.first().cloned().unwrap_or_else(|| ip.to_string());
+                let direct = if domains.iter().any(|d| super::routing::forced_proxy(d, &settings)) {
+                    false
+                } else if domains.iter().any(|d| super::routing::should_direct(d, &settings)) {
+                    true
+                } else {
+                    // Локальную сеть не гоняем через удалённый прокси: иначе
+                    // принтеры, роутер и каст перестанут открываться.
+                    super::routing::should_direct(&host, &settings)
+                };
+                let opened: Result<BoxStream, String> = if direct {
+                    match timeout(Duration::from_secs(12), tokio::net::TcpStream::connect(target)).await {
+                        Ok(Ok(s)) => Ok(Box::new(s)),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err("таймаут".into()),
+                    }
+                } else {
+                    match timeout(
+                        Duration::from_secs(20),
+                        outbound::open(&server, &host, remote.port(), &settings),
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => Err("таймаут".into()),
+                    }
+                };
+                match opened {
+                    Ok(remote_stream) => {
+                        relay::run(Box::new(stream), remote_stream, stats, kill).await;
+                    }
+                    Err(e) => log(format!("{local} → {remote}: {e}")),
+                }
+            });
+        }
+    }));
+
+    // UDP: только DNS. Запрос уходит через прокси или напрямую (для
+    // direct-доменов), при неудаче — вторым путём, чтобы приложение
+    // не осталось без имён.
+    let (udp_read, udp_write) = udp.split();
+    let (dns_tx, mut dns_rx) = mpsc::unbounded_channel::<(Vec<u8>, SocketAddr, SocketAddr)>();
+    let dns_writer_log = log.clone();
+    tasks.push(tokio::spawn(async move {
+        let mut udp_write: netstack_smoltcp::udp::WriteHalf = udp_write;
+        while let Some(item) = dns_rx.recv().await {
+            if let Err(e) = udp_write.send(item).await {
+                dns_writer_log(format!("DNS ответ: {e}"));
+            }
+        }
+    }));
+
+    let dns_server = server.clone();
+    let dns_settings = settings.clone();
+    let dns_cache = dns_cache.clone();
+    let dns_log = log.clone();
+    let dropped = Arc::new(AtomicU64::new(0));
+    tasks.push(tokio::spawn(async move {
+        let mut udp_read: netstack_smoltcp::udp::ReadHalf = udp_read;
+        while let Some((data, local, remote)) = udp_read.next().await {
+            if remote.port() != 53 {
+                let n = dropped.fetch_add(1, Ordering::Relaxed);
+                if n < 3 {
+                    dns_log(format!("UDP {remote} не поддерживается (только DNS)"));
+                }
+                continue;
+            }
+            let tx = dns_tx.clone();
+            let server = dns_server.clone();
+            let settings = dns_settings.clone();
+            let cache = dns_cache.clone();
+            let log = dns_log.clone();
+            tokio::spawn(async move {
+                match dns_query(&server, &settings, &data, &cache).await {
+                    Ok(resp) => {
+                        let _ = tx.send((resp, remote, local));
+                    }
+                    Err(e) => log(format!("DNS {local} через {remote}: {e}")),
+                }
+            });
+        }
+    }));
+
+    Ok(TunHandle { stats, stop: Some(stop_tx), kill: kill_tx, tasks })
+}
+
+/// netstack может отдать IPv4 как `::ffff:a.b.c.d`; кэш DNS хранит чистый IPv4.
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    }
+}
+
+async fn dns_query(
+    server: &Server,
+    settings: &Settings,
+    query: &[u8],
+    cache: &Mutex<DomainCache>,
+) -> Result<Vec<u8>, String> {
+    let name = dns::query_name(query);
+    let direct = name
+        .as_deref()
+        .map(|n| super::routing::should_direct(n, settings))
+        .unwrap_or(false);
+
+    // Для direct-доменов сначала спрашиваем напрямую, для остальных — через
+    // прокси. Второй путь остаётся запасным.
+    let resp = if direct {
+        match dns_udp_direct(query).await {
+            Ok(resp) => resp,
+            Err(_) => timeout(Duration::from_secs(6), dns_tcp(server, settings, query))
+                .await
+                .map_err(|_| "DNS: таймаут TCP".to_string())??,
+        }
+    } else {
+        match timeout(Duration::from_secs(6), dns_tcp(server, settings, query)).await {
+            Ok(Ok(resp)) => resp,
+            _ => dns_udp_direct(query).await?,
+        }
+    };
+
+    // Ответ мог прийти любым путём; в обоих случаях запоминаем IP → домен.
+    if let Some(name) = name {
+        let answers = dns::answers(&resp);
+        if !answers.is_empty() {
+            cache.lock().unwrap().insert(&name, &answers);
+        }
+    }
+    Ok(resp)
+}
+
+async fn dns_tcp(server: &Server, settings: &Settings, query: &[u8]) -> Result<Vec<u8>, String> {
+    let mut stream = outbound::open(server, DNS_VIA_PROXY, 53, settings).await?;
+    if query.len() > 65_535 {
+        return Err("DNS-запрос слишком большой".into());
+    }
+    let mut framed = Vec::with_capacity(query.len() + 2);
+    framed.extend_from_slice(&(query.len() as u16).to_be_bytes());
+    framed.extend_from_slice(query);
+    stream.write_all(&framed).await.map_err(|e| e.to_string())?;
+
+    let mut len = [0u8; 2];
+    stream.read_exact(&mut len).await.map_err(|e| e.to_string())?;
+    let n = u16::from_be_bytes(len) as usize;
+    if n == 0 || n > 65_535 {
+        return Err("DNS: неверная длина ответа".into());
+    }
+    let mut resp = vec![0u8; n];
+    stream.read_exact(&mut resp).await.map_err(|e| e.to_string())?;
+    Ok(resp)
+}
+
+async fn dns_udp_direct(query: &[u8]) -> Result<Vec<u8>, String> {
+    let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
+    sock.connect((DNS_FALLBACK, 53)).await.map_err(|e| e.to_string())?;
+    sock.send(query).await.map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 65_535];
+    let n = timeout(Duration::from_secs(4), sock.recv(&mut buf))
+        .await
+        .map_err(|_| "DNS: таймаут".to_string())?
+        .map_err(|e| e.to_string())?;
+    buf.truncate(n);
+    Ok(buf)
+}

@@ -34,7 +34,7 @@ const ICON = {
 };
 
 const S = {
-  servers: [], subscriptions: [], selected: null, settings: {},
+  servers: [], subscriptions: [], selected: null, settings: {}, platform: '',
   status: { state: 'disconnected', message: '' },
   filter: 'all', sortPing: false, tab: 'servers', pending: false,
   connectedAt: 0, traffic: { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 },
@@ -71,25 +71,61 @@ async function refresh() {
   const d = await invoke('snapshot');
   Object.assign(S, {
     servers: d.servers, subscriptions: d.subscriptions, selected: d.selected,
-    settings: d.settings, status: d.status,
+    settings: d.settings, status: d.status, platform: d.platform || '',
   });
-  $('#ver').textContent = `v${d.version} · sing-box ${d.core_version}`;
+  $('#ver').textContent = `v${d.version} · ${d.core_version}`;
+  applyPlatform();
+  applyFestive();
   if (S.status.state === 'connected' && !S.connectedAt) S.connectedAt = Date.now();
   renderAll();
 }
 
+function applyPlatform() {
+  const android = S.platform === 'android';
+  document.body.dataset.platform = S.platform || '';
+  $$('#mode button').forEach((b) => {
+    const m = b.dataset.mode;
+    if (android) {
+      b.hidden = m === 'system';
+      b.disabled = false;
+      b.textContent = m === 'tun' ? 'VPN' : 'Только порт';
+    } else if (S.platform === 'windows') {
+      b.hidden = false;
+      b.disabled = m === 'tun';
+      b.textContent = m === 'tun' ? 'Весь ПК' : m === 'system' ? 'Системный' : 'Только порт';
+    } else {
+      b.hidden = m !== 'proxy';
+      b.disabled = false;
+      b.textContent = 'Только порт';
+    }
+  });
+}
+
 // ───────── левая колонка ─────────
-const MODE_HINT = {
-  tun: 'Весь трафик компьютера идёт через прокси: браузеры, игры, мессенджеры. Нужны права администратора.',
-  system: 'Включает системный прокси Windows. Работает в программах, которые его учитывают, например в браузерах.',
-  proxy: 'Ничего не меняет в системе. Прокси доступен на 127.0.0.1, порт указан в настройках.',
-};
+function modeHint(mode) {
+  if (mode === 'tun') {
+    return S.platform === 'android'
+      ? 'Весь трафик телефона идёт через сервер. Android один раз попросит разрешение VPN.'
+      : 'TUN на Windows ещё не реализован. Выберите «Системный» или «Только порт».';
+  }
+  if (mode === 'system') {
+    return 'Включает системный прокси Windows для текущего пользователя. Права администратора не нужны.';
+  }
+  return S.platform === 'android'
+    ? 'Локальный прокси на 127.0.0.1. Подходит, если приложение умеет указывать прокси вручную.'
+    : 'Ничего не меняет в системе. Прокси доступен на 127.0.0.1, порт указан в настройках.';
+}
 
 function renderHero() {
   const st = S.status.state;
   document.body.dataset.state = st;
   const title = { disconnected: 'Отключено', connecting: 'Подключаем…', connected: 'Подключено', error: 'Не удалось подключиться' }[st];
   $('#state-title').textContent = title;
+  const pill = $('#conn-pill');
+  if (pill) {
+    pill.dataset.state = st;
+    $('#pill-text').textContent = { disconnected: 'Отключено', connecting: 'Подключаем…', connected: 'Защищено', error: 'Ошибка' }[st];
+  }
   const sel = S.servers.find((s) => s.id === S.selected);
   let sub = '';
   if (st === 'connected') sub = S.status.message || (sel && sel.name) || '';
@@ -105,7 +141,7 @@ function renderHero() {
 
   $('#stats').hidden = st !== 'connected';
   $$('#mode button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === S.settings.mode)));
-  $('#mode-hint').textContent = MODE_HINT[S.settings.mode] || '';
+  $('#mode-hint').textContent = modeHint(S.settings.mode);
   $('#apply').hidden = !(S.pending && st === 'connected');
 }
 
@@ -212,28 +248,30 @@ function renderServers() {
 }
 
 // ───────── настройки ─────────
+function applyFestive() {
+  if (window.VelaFestive) window.VelaFestive.set(S.settings.festive !== false);
+}
+
 const SETTINGS_SCHEMA = [
   { title: 'Подключение', items: [
-    { k: 'mixed_port', t: 'number', label: 'Локальный порт', hint: 'Прокси HTTP и SOCKS5 на 127.0.0.1. Его можно указать в любой программе вручную.' },
-    { k: 'allow_lan', t: 'switch', label: 'Доступ из локальной сети', hint: 'Другие устройства смогут использовать этот прокси.' },
-    { k: 'ipv6', t: 'switch', label: 'IPv6', hint: 'Выключено: трафик идёт только по IPv4, так стабильнее.' },
-    { k: 'tun_stack', t: 'select', label: 'Стек TUN', opts: [['mixed', 'Смешанный'], ['system', 'Системный'], ['gvisor', 'gVisor']], hint: 'Если интернет работает странно, попробуйте другой стек.' },
+    { k: 'mixed_port', t: 'number', label: 'Локальный порт', hint: 'Прокси HTTP и SOCKS5 на 127.0.0.1. Нужен только в режиме «Только порт».' },
+    { k: 'allow_lan', t: 'switch', label: 'Доступ из локальной сети', hint: 'Другие устройства смогут использовать этот прокси. Авторизации нет — включайте только в доверенной сети.' },
   ] },
   { title: 'Маршруты', items: [
     { k: 'bypass_ru', t: 'switch', label: 'Российские сайты напрямую', hint: 'Домены .ru, .рф, .su, Яндекс, VK и другие идут без прокси.' },
     { k: 'bypass_lan', t: 'switch', label: 'Локальная сеть напрямую', hint: 'Принтеры, NAS и роутер доступны как обычно.' },
-    { k: 'direct_processes', t: 'lines', label: 'Программы мимо прокси', hint: 'По одному имени файла в строке, например steam.exe' },
     { k: 'direct_domains', t: 'lines', label: 'Домены напрямую', hint: 'По одному в строке. Поддерживаются full:, keyword:, regexp:' },
     { k: 'proxy_domains', t: 'lines', label: 'Домены через прокси', hint: 'Приоритетнее правил выше.' },
-  ] },
-  { title: 'DNS', items: [
-    { k: 'dns_remote', t: 'text', label: 'DNS через прокси', hint: 'Адрес DNS-over-HTTPS сервера, например 1.1.1.1' },
-    { k: 'dns_local', t: 'text', label: 'DNS напрямую', hint: 'Для доменов, которые идут без прокси.' },
   ] },
   { title: 'Запуск', items: [
     { k: 'autostart', t: 'switch', label: 'Запускать вместе с Windows', hint: 'Окно сразу сворачивается в трей.' },
     { k: 'connect_on_start', t: 'switch', label: 'Подключаться при запуске' },
-    { k: 'log_level', t: 'select', label: 'Подробность журнала', opts: [['warn', 'Только важное'], ['info', 'Обычная'], ['debug', 'Подробная']] },
+  ] },
+  { title: 'Оформление', items: [
+    { k: 'festive', t: 'switch', label: 'Новогоднее оформление', hint: 'Снег, гирлянда и мягкие праздничные акценты. На VPN не влияет.' },
+  ] },
+  { title: 'Обновления', items: [
+    { k: 'update', t: 'button', label: 'Проверка обновлений', button: 'Проверить обновления', hint: 'Сравнит установленную сборку с последним релизом на GitHub.' },
   ] },
 ];
 
@@ -244,10 +282,15 @@ function buildSettings() {
   for (const g of SETTINGS_SCHEMA) {
     const grp = el('div', { class: 'group' }, el('h2', {}, g.title));
     for (const it of g.items) {
+      // Автозапуск реализован только для Windows (schtasks).
+      if (it.k === 'autostart' && S.platform && S.platform !== 'windows') continue;
       const id = 'set-' + it.k;
       let ctl;
       const v = S.settings[it.k];
-      if (it.t === 'switch') {
+      if (it.t === 'button') {
+        ctl = el('button', { type: 'button', class: 'btn', id }, it.button || 'Выполнить');
+        ctl.addEventListener('click', () => checkUpdate(true));
+      } else if (it.t === 'switch') {
         ctl = el('span', { class: 'switch' }, el('input', { type: 'checkbox', id, checked: !!v }), el('i'));
         $('input', ctl).addEventListener('change', (e) => setSetting(it.k, e.target.checked));
       } else if (it.t === 'number') {
@@ -265,7 +308,7 @@ function buildSettings() {
       }
       const stack = it.t === 'lines' || it.t === 'text';
       grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') },
-        el('label', { for: id }, it.label), stack ? null : ctl, it.hint ? el('p', { class: 'hint' }, it.hint) : null, stack ? ctl : null));
+        el('label', { for: id }, it.label), stack ? null : ctl, it.hint ? el('p', { class: 'hint', id: it.t === 'button' ? 'update-status' : null }, it.hint) : null, stack ? ctl : null));
     }
     root.append(grp);
   }
@@ -274,9 +317,11 @@ function buildSettings() {
 
 async function setSetting(key, value) {
   S.settings[key] = value;
+  if (key === 'festive') applyFestive();
   try {
     await invoke('set_settings', { settings: S.settings });
-    if (S.status.state === 'connected' && key !== 'autostart' && key !== 'connect_on_start') S.pending = true;
+    const quiet = key === 'autostart' || key === 'connect_on_start' || key === 'festive';
+    if (S.status.state === 'connected' && !quiet) S.pending = true;
     const s = $('#saved');
     if (s) { s.classList.add('on'); clearTimeout(saveTimer); saveTimer = setTimeout(() => s.classList.remove('on'), 1500); }
     renderHero();
@@ -439,8 +484,130 @@ listen('changed', refresh);
     buildSettings();
     for (const l of await invoke('get_logs')) addLogLine(l, false);
     setTab('servers');
+    setTimeout(() => checkUpdate(false), 1200);
     $('#log').scrollTop = $('#log').scrollHeight;
   } catch (e) {
     toast('Ошибка запуска интерфейса: ' + msg(e), true);
   }
 })();
+
+
+// ───────────────────────── автообновление ─────────────────────────
+S.update = null;
+S.updateDismissed = false;
+S.updateProgress = null;
+S.updating = false;
+
+const updateBox = el('div', { id: 'update', class: 'update', hidden: true },
+  el('div', { class: 'update-text' },
+    el('b', { id: 'update-title' }, 'Доступно обновление'),
+    el('span', { id: 'update-notes', class: 'muted small' }, ''),
+  ),
+  el('div', { class: 'update-actions' },
+    el('button', { id: 'update-install', class: 'btn primary' }, 'Обновить'),
+    el('button', { id: 'update-later', class: 'btn ghost' }, 'Позже'),
+  ),
+  el('div', { class: 'update-bar', hidden: true }, el('i', { id: 'update-fill' })),
+);
+$('.topbar').after(updateBox);
+
+function renderUpdate() {
+  const box = $('#update');
+  if (!box) return;
+  if (!S.update || S.updateDismissed) { box.hidden = true; return; }
+  box.hidden = false;
+  const u = S.update;
+  const p = S.updateProgress;
+  const pct = p && p.total ? Math.min(100, Math.round((p.downloaded / p.total) * 100)) : 0;
+  const title = $('#update-title');
+  const notes = $('#update-notes');
+  const btn = $('#update-install');
+  const bar = $('.update-bar', box);
+  if (S.updating) {
+    title.textContent = pct ? `Скачиваю обновление… ${pct}%` : 'Скачиваю обновление…';
+    notes.textContent = p && p.downloaded
+      ? `${fmtBytes(p.downloaded)}${p.total ? ' из ' + fmtBytes(p.total) : ''}`
+      : 'Проверяю файл и SHA256';
+    btn.textContent = 'Обновляю…';
+    btn.disabled = true;
+    bar.hidden = false;
+    $('#update-fill').style.width = pct + '%';
+  } else {
+    title.textContent = 'Доступно обновление' + (u.version ? ' ' + u.version : '');
+    notes.textContent = u.notes || 'Новая сборка Vela. Установка займёт пару секунд.';
+    btn.textContent = 'Обновить';
+    btn.disabled = false;
+    bar.hidden = true;
+  }
+}
+
+$('#update-later').addEventListener('click', () => {
+  S.updateDismissed = true;
+  renderUpdate();
+});
+
+$('#update-install').addEventListener('click', async () => {
+  if (!S.update || S.updating) return;
+  const u = S.update;
+  const android = S.platform === 'android';
+  const url = android ? u.apk : u.windows;
+  const sha256 = android ? u.sha256 : u.windows_sha256;
+  if (!url) {
+    toast('В update.json нет файла для этой платформы', true);
+    return;
+  }
+  S.updating = true;
+  S.updateProgress = null;
+  renderUpdate();
+  try {
+    await invoke('install_update', { url, sha256: sha256 || '' });
+    toast(android ? 'Открываю установщик…' : 'Обновление скачано, перезапускаю Vela…');
+  } catch (e) {
+    S.updating = false;
+    S.updateProgress = null;
+    renderUpdate();
+    toast(msg(e), true);
+  }
+});
+
+listen('update-progress', (e) => {
+  S.updateProgress = e.payload;
+  renderUpdate();
+});
+
+let updateChecking = false;
+
+async function checkUpdate(manual = false) {
+  if (updateChecking) {
+    if (manual) toast('Проверка обновлений уже идёт');
+    return;
+  }
+  updateChecking = true;
+  const btn = $('#set-update');
+  const status = $('#update-status');
+  if (manual) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Проверяю…'; }
+    if (status) status.textContent = 'Соединяюсь с GitHub…';
+  }
+  try {
+    const u = await invoke('check_update');
+    if (u) {
+      S.update = u;
+      S.updateDismissed = false;
+      renderUpdate();
+      const v = u.version ? ' ' + u.version : '';
+      if (status) status.textContent = `Доступно обновление${v}.`;
+      if (manual) toast(`Доступно обновление${v}`);
+    } else {
+      if (status) status.textContent = 'Установлена последняя версия.';
+      if (manual) toast('У вас последняя версия');
+    }
+  } catch (e) {
+    if (status && manual) status.textContent = 'Не удалось проверить: ' + msg(e);
+    if (manual) toast(msg(e), true);
+    // Нет сети или релиз недоступен — автопроверка молча пропускается.
+  } finally {
+    updateChecking = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Проверить обновления'; }
+  }
+}

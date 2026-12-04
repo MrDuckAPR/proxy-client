@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Один сервер: готовый outbound для sing-box + данные для показа в списке.
+/// Один сервер: JSON-описание outbound + данные для показа в списке.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Server {
     pub id: String,
@@ -10,7 +10,7 @@ pub struct Server {
     pub protocol: String,
     pub address: String,
     pub port: u16,
-    /// sing-box outbound без поля "tag" (оно ставится при сборке конфига)
+    /// Параметры outbound (type, server, server_port, uuid/password, tls, transport)
     pub outbound: Value,
     /// id подписки, из которой пришёл сервер (None — добавлен вручную)
     #[serde(default)]
@@ -40,36 +40,35 @@ pub struct Settings {
     pub bypass_lan: bool,
     pub direct_domains: Vec<String>,
     pub proxy_domains: Vec<String>,
-    /// Имена процессов, которые идут мимо прокси (steam.exe, ...)
-    pub direct_processes: Vec<String>,
-    pub dns_remote: String,
-    pub dns_local: String,
-    /// mixed | system | gvisor
-    pub tun_stack: String,
-    pub ipv6: bool,
     pub autostart: bool,
     pub connect_on_start: bool,
-    pub log_level: String,
+    /// Новогоднее оформление: снег и гирлянда. Только интерфейс, на туннель не влияет.
+    pub festive: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            mode: Mode::Tun,
+            mode: Mode::System,
             mixed_port: 2080,
             allow_lan: false,
             bypass_ru: false,
             bypass_lan: true,
             direct_domains: vec![],
             proxy_domains: vec![],
-            direct_processes: vec![],
-            dns_remote: "1.1.1.1".into(),
-            dns_local: "77.88.8.8".into(),
-            tun_stack: "mixed".into(),
-            ipv6: false,
             autostart: false,
             connect_on_start: false,
-            log_level: "info".into(),
+            festive: true,
         }
+    }
+}
+
+impl Settings {
+    /// Проверить настройки перед применением. Не зависит от платформы (Windows/мобильные).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.mixed_port < 1024 {
+            return Err("Порт должен быть от 1024 до 65535".into());
+        }
+        Ok(())
     }
 }
