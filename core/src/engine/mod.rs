@@ -3,7 +3,7 @@
 //! Локальный mixed-прокси (SOCKS5 + HTTP CONNECT) и outbound-протоколы
 //! без sing-box, Xray и Go.
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", windows, test))]
 mod dns;
 mod http;
 mod outbound;
@@ -17,10 +17,14 @@ mod trojan;
 mod vless;
 mod ws;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", windows))]
 mod tun;
+#[cfg(any(target_os = "android", windows))]
+pub use tun::TunHandle;
 #[cfg(target_os = "android")]
-pub use tun::{start_tun, TunHandle};
+pub use tun::start_tun;
+#[cfg(windows)]
+pub use tun::start_tun_windows;
 
 use crate::model::{Server, Settings};
 use std::net::SocketAddr;

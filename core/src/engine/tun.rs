@@ -11,12 +11,18 @@ use netstack_smoltcp::{StackBuilder, TcpListener};
 use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+#[cfg(target_os = "android")]
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{ready, Context, Poll};
+#[cfg(target_os = "android")]
+use std::task::ready;
+use std::task::{Context, Poll};
+#[cfg(target_os = "android")]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
+#[cfg(windows)]
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
@@ -26,14 +32,17 @@ const DNS_SERVERS: &[&str] = &["1.1.1.1", "2606:4700:4700::1111"];
 
 /// TUN-устройство, полученное из Android VpnService. Держит dup() дескриптора,
 /// поэтому сервис может закрыть свой ParcelFileDescriptor независимо.
+#[cfg(target_os = "android")]
 struct Fd(RawFd);
 
+#[cfg(target_os = "android")]
 impl AsRawFd for Fd {
     fn as_raw_fd(&self) -> RawFd {
         self.0
     }
 }
 
+#[cfg(target_os = "android")]
 impl Drop for Fd {
     fn drop(&mut self) {
         unsafe {
@@ -42,8 +51,77 @@ impl Drop for Fd {
     }
 }
 
+#[cfg(target_os = "android")]
 struct TunDevice {
     inner: tokio::io::unix::AsyncFd<Fd>,
+}
+
+/// Windows Wintun device: blocking receive вынесен в blocking-поток, AsyncRead/Write поверх packet-очереди.
+#[cfg(windows)]
+struct WindowsTunDevice {
+    session: Arc<wintun::Session>,
+    _adapter: Arc<wintun::Adapter>,
+    rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    read_pending: Vec<u8>,
+    read_pos: usize,
+}
+
+#[cfg(windows)]
+impl WindowsTunDevice {
+    fn new(session: Arc<wintun::Session>, adapter: Arc<wintun::Adapter>) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let blocking_session = session.clone();
+        tokio::task::spawn_blocking(move || {
+            while let Ok(pkt) = blocking_session.receive_blocking() {
+                let bytes = pkt.bytes().to_vec();
+                if tx.send(bytes).is_err() { break; }
+            }
+        });
+        Self { session, _adapter: adapter, rx, read_pending: Vec::new(), read_pos: 0 }
+    }
+}
+
+#[cfg(windows)]
+impl AsyncRead for WindowsTunDevice {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 { return Poll::Ready(Ok(())); }
+        if self.read_pos < self.read_pending.len() {
+            let n = buf.remaining().min(self.read_pending.len() - self.read_pos);
+            let slice = &self.read_pending[self.read_pos..self.read_pos + n];
+            buf.put_slice(slice);
+            self.read_pos += n;
+            if self.read_pos >= self.read_pending.len() { self.read_pending.clear(); self.read_pos = 0; }
+            return Poll::Ready(Ok(()));
+        }
+        match Pin::new(&mut self.rx).poll_recv(cx) {
+            Poll::Ready(Some(pkt)) => {
+                let n = buf.remaining().min(pkt.len());
+                buf.put_slice(&pkt[..n]);
+                if n < pkt.len() { self.read_pending = pkt[n..].to_vec(); self.read_pos = 0; }
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(None) => Poll::Ready(Ok(())), // EOF
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl AsyncWrite for WindowsTunDevice {
+    fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        let len = buf.len().min(u16::MAX as usize);
+        match self.session.allocate_send_packet(len as u16) {
+            Ok(mut pkt) => { pkt.bytes_mut()[..len].copy_from_slice(&buf[..len]); self.session.send_packet(pkt); Poll::Ready(Ok(len)) }
+            Err(e) => Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, e.to_string()))),
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> { Poll::Ready(Ok(())) }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsTunDevice {
+    fn drop(&mut self) { let _ = self.session.shutdown(); }
 }
 
 /// Поток с уже прочитанными байтами впереди, чтобы SNI-сниффинг не терял префикс.
@@ -84,6 +162,7 @@ impl AsyncWrite for PrefixedStream {
     }
 }
 
+#[cfg(target_os = "android")]
 impl TunDevice {
     fn new(raw: RawFd) -> io::Result<Self> {
         let fd = unsafe { libc::dup(raw) };
@@ -113,6 +192,7 @@ impl TunDevice {
     }
 }
 
+#[cfg(target_os = "android")]
 impl AsyncRead for TunDevice {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         loop {
@@ -144,6 +224,7 @@ impl AsyncRead for TunDevice {
     }
 }
 
+#[cfg(target_os = "android")]
 impl AsyncWrite for TunDevice {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         loop {
@@ -200,7 +281,8 @@ impl TunHandle {
     }
 }
 
-/// Запустить VPN-стек поверх файлового дескриптора TUN.
+/// Запустить VPN-стек поверх raw TUN-fd (Android VpnService).
+#[cfg(target_os = "android")]
 pub async fn start_tun(
     raw_fd: RawFd,
     server: Server,
@@ -208,6 +290,50 @@ pub async fn start_tun(
     log: LogFn,
 ) -> Result<TunHandle, String> {
     let device = TunDevice::new(raw_fd).map_err(|e| format!("TUN: {e}"))?;
+    start_tun_device(device, server, settings, log).await
+}
+
+/// Запустить VPN-стек поверх Windows Wintun.
+/// `wintun.dll` ищется в `VELA_WINTUN_DLL` или рядом с exe; нужны права администратора.
+#[cfg(windows)]
+pub async fn start_tun_windows(
+    server: Server,
+    settings: Settings,
+    log: LogFn,
+) -> Result<TunHandle, String> {
+    const ADAPTER_NAME: &str = "Vela";
+    let dll = std::env::var("VELA_WINTUN_DLL").unwrap_or_else(|_| "wintun.dll".into());
+    let wintun = unsafe { wintun::load_from_path(&dll) }.map_err(|e| format!("Wintun dll {dll}: {e}"))?;
+    let adapter = match wintun::Adapter::open(&wintun, ADAPTER_NAME) {
+        Ok(a) => a,
+        Err(_) => wintun::Adapter::create(&wintun, ADAPTER_NAME, "Vela", None).map_err(|e| format!("Wintun adapter: {e}"))?,
+    };
+    let session = Arc::new(adapter.start_session(wintun::MAX_RING_CAPACITY).map_err(|e| format!("Wintun session: {e}"))?);
+    apply_windows_tun_network(ADAPTER_NAME);
+    let device = WindowsTunDevice::new(session, adapter);
+    start_tun_device(device, server, settings, log).await
+}
+
+#[cfg(windows)]
+fn apply_windows_tun_network(name: &str) {
+    // На Windows routing/DNS отдаём системе netsh. Требуются права администратора.
+    // P2 split tunneling на Android реализован через VPN-пакеты; Windows per-app routing здесь не включаем.
+    let commands: Vec<Vec<String>> = vec![
+        vec!["interface".into(), "ipv4".into(), "set".into(), "address".into(), format!("name={name}"), "static".into(), "10.111.0.2".into(), "255.255.255.255".into()],
+        vec!["interface".into(), "ipv4".into(), "add".into(), "route".into(), "0.0.0.0/0".into(), name.into(), "10.111.0.1".into(), "store=active".into()],
+        vec!["interface".into(), "ipv4".into(), "set".into(), "dns".into(), format!("name={name}"), "static".into(), "1.1.1.1".into(), "primary".into()],
+        vec!["interface".into(), "ipv6".into(), "add".into(), "dnsservers".into(), format!("name={name}"), "address=2606:4700:4700::1111".into(), "index=2".into(), "no".into()],
+        vec!["interface".into(), "ipv6".into(), "set".into(), "address".into(), format!("interface={name}"), "address=fd00:111::2".into()],
+        vec!["interface".into(), "ipv6".into(), "add".into(), "route".into(), "::/0".into(), name.into(), "store=active".into()],
+    ];
+    for args in commands {
+        let _ = std::process::Command::new("netsh").args(args).output();
+    }
+}
+
+async fn start_tun_device<D>(device: D, server: Server, settings: Settings, log: LogFn) -> Result<TunHandle, String>
+where D: AsyncRead + AsyncWrite + Unpin + Send + 'static
+{
 
     let (stack, runner, udp, tcp) = StackBuilder::default()
         .enable_tcp(true)

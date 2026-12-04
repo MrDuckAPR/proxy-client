@@ -76,10 +76,10 @@ async fn start(
     server: Server,
     settings: Settings,
 ) -> Result<Running, String> {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", windows)))]
     if settings.mode == Mode::Tun {
         return Err(
-            "TUN-режим в Rust-ядре ещё не реализован. Выберите «Системный прокси» или «Только локальный прокси» в настройках."
+            "TUN-режим в Rust-ядре пока не реализован на этой платформе. Выберите «Системный прокси» или «Только локальный прокси»."
                 .into(),
         );
     }
@@ -90,17 +90,37 @@ async fn start(
         push_log(&log_app, &st, line);
     });
 
-    let engine = engine::start(server.clone(), settings.clone(), log).await?;
-
     let mut system_proxy = None;
-    if settings.mode == Mode::System {
-        match sys::set_system_proxy(settings.mixed_port, &st.dir) {
-            Ok(backup) => system_proxy = Some(backup),
-            Err(e) => {
-                engine.stop().await;
-                return Err(e);
+    let running_engine;
+    let stats;
+
+    #[cfg(windows)]
+    let windows_tun = settings.mode == Mode::Tun;
+    #[cfg(not(windows))]
+    let windows_tun = false;
+
+    if windows_tun {
+        #[cfg(windows)]
+        {
+            let tun = engine::start_tun_windows(server.clone(), settings.clone(), log.clone()).await?;
+            stats = tun.stats.clone();
+            running_engine = RunningEngine::Tun(tun);
+        }
+        #[cfg(not(windows))]
+        { unreachable!() }
+    } else {
+        let engine = engine::start(server.clone(), settings.clone(), log).await?;
+        if settings.mode == Mode::System {
+            match sys::set_system_proxy(settings.mixed_port, &st.dir) {
+                Ok(backup) => system_proxy = Some(backup),
+                Err(e) => {
+                    engine.stop().await;
+                    return Err(e);
+                }
             }
         }
+        stats = engine.stats.clone();
+        running_engine = RunningEngine::Proxy(engine);
     }
 
     push_log(
@@ -114,14 +134,13 @@ async fn start(
     set_status(app, st, "connected", server.name.clone());
 
     let gen = st.generation.fetch_add(1, SeqCst) + 1;
-    let stats = engine.stats.clone();
     let traffic_app = app.clone();
     tauri::async_runtime::spawn(async move {
         traffic_loop(traffic_app, stats, gen).await;
     });
 
     Ok(Running {
-        engine,
+        engine: running_engine,
         system_proxy,
         mode: settings.mode,
     })
@@ -135,7 +154,10 @@ pub async fn disconnect(app: &AppHandle) {
     if let Some(r) = run.take() {
         st.generation.fetch_add(1, SeqCst);
         let system_proxy = r.system_proxy;
-        r.engine.stop().await;
+        match r.engine {
+            RunningEngine::Proxy(engine) => engine.stop().await,
+            RunningEngine::Tun(tun) => tun.stop().await,
+        }
         if let Some(backup) = system_proxy {
             sys::restore_system_proxy(backup);
             sys::remove_proxy_marker(&st.dir);

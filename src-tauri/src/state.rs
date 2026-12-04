@@ -39,9 +39,14 @@ pub struct Status {
     pub message: String,
 }
 
+pub enum RunningEngine {
+    Proxy(vpn_core::engine::EngineHandle),
+    Tun(vpn_core::engine::TunHandle),
+}
+
 /// Запущенное ядро.
 pub struct Running {
-    pub engine: vpn_core::engine::EngineHandle,
+    pub engine: RunningEngine,
     /// Режим «Системный»: сохранённое состояние прокси для восстановления.
     pub system_proxy: Option<crate::sys::ProxyBackup>,
     #[allow(dead_code)]
@@ -94,10 +99,8 @@ impl AppState {
             }
         }
         #[cfg(windows)]
-        if data.settings.mode == Mode::Tun {
-            // TUN на Windows ещё не реализован: не оставляем нерабочий режим.
-            data.settings.mode = Mode::System;
-        }
+        // P2 Windows TUN реализован через Wintun; больше не переписываем Tun -> System.
+        let _ = &data.settings.mode;
         Self {
             dir,
             data: Mutex::new(data),

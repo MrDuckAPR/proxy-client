@@ -28,7 +28,12 @@ rand = "0.8"
 hex = "0.4"
 regex = "1"
 
-# Android TUN: собственный netstack на smoltcp + raw fd из VpnService.
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"
+
+# P2 Windows TUN: Wintun + тот же собственный netstack на Rust.
+[target.'cfg(any(target_os = "android", windows))'.dependencies]
 netstack-smoltcp = "0.2.5"
+
+[target.'cfg(windows)'.dependencies]
+wintun = "0.5.1"
