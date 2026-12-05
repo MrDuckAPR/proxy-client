@@ -81,8 +81,8 @@ impl Cipher {
     }
 }
 
-pub async fn connect(server: &Server, host: &str, port: u16) -> Result<BoxStream, String> {
-    let ob = &server.outbound;
+/// Разобрать метод и пароль Shadowsocks AEAD. Общая часть TCP и UDP.
+fn aead_params(ob: &Value) -> Result<(Method, Vec<u8>), String> {
     let method_name = ob
         .get("method")
         .and_then(Value::as_str)
@@ -97,10 +97,14 @@ pub async fn connect(server: &Server, host: &str, port: u16) -> Result<BoxStream
     if ob.get("plugin").is_some() {
         return Err("плагины Shadowsocks (obfs/v2ray-plugin) пока не реализованы".into());
     }
-
     let method = Method::parse(method_name)?;
+    let master = evp_bytes_to_key(password.as_bytes(), method.key_len());
+    Ok((method, master))
+}
+
+pub async fn connect(server: &Server, host: &str, port: u16) -> Result<BoxStream, String> {
+    let (method, master) = aead_params(&server.outbound)?;
     let key_len = method.key_len();
-    let master = evp_bytes_to_key(password.as_bytes(), key_len);
 
     let mut tcp = dial(server).await?;
     let mut salt = vec![0u8; key_len];
@@ -199,6 +203,79 @@ pub async fn connect(server: &Server, host: &str, port: u16) -> Result<BoxStream
     Ok(Box::new(client))
 }
 
+/// Shadowsocks AEAD UDP: каждый датаграм независимый пакет
+/// `[salt][AEAD(addr + port + payload)]` с нулевым nonce.
+pub(crate) struct SsUdp {
+    sock: tokio::net::UdpSocket,
+    method: Method,
+    master: Vec<u8>,
+    key_len: usize,
+}
+
+impl SsUdp {
+    pub(crate) async fn open(server: &Server) -> Result<Self, String> {
+        let (method, master) = aead_params(&server.outbound)?;
+        let host = server
+            .outbound
+            .get("server")
+            .and_then(Value::as_str)
+            .unwrap_or(&server.address);
+        let port = server
+            .outbound
+            .get("server_port")
+            .and_then(Value::as_u64)
+            .unwrap_or(server.port as u64) as u16;
+        if host.is_empty() || port == 0 {
+            return Err("Shadowsocks UDP: нет адреса сервера".into());
+        }
+        let bind = if host.contains(':') { "[::]:0" } else { "0.0.0.0:0" };
+        let sock = super::netutil::udp_bind(bind.parse().unwrap())
+            .await
+            .map_err(|e| e.to_string())?;
+        sock.connect((host, port))
+            .await
+            .map_err(|e| format!("Shadowsocks UDP: {e}"))?;
+        Ok(Self { sock, method, master, key_len: method.key_len() })
+    }
+
+    fn encrypt_packet(&self, host: &str, port: u16, data: &[u8]) -> Result<Vec<u8>, String> {
+        let mut salt = vec![0u8; self.key_len];
+        rand::thread_rng().fill_bytes(&mut salt);
+        let subkey = derive_subkey(&self.master, &salt, self.key_len)?;
+        let cipher = self.method.cipher(&subkey)?;
+        let mut plain = Vec::with_capacity(data.len() + 32);
+        encode_addr(&mut plain, host)?;
+        plain.extend_from_slice(&port.to_be_bytes());
+        plain.extend_from_slice(data);
+        let enc = cipher.encrypt(&[0u8; 12], &plain)?;
+        salt.extend_from_slice(&enc);
+        Ok(salt)
+    }
+
+    fn decrypt_packet(&self, pkt: &[u8]) -> Result<(String, u16, Vec<u8>), String> {
+        if pkt.len() < self.key_len + 16 {
+            return Err("Shadowsocks UDP: короткий пакет".into());
+        }
+        let (salt, enc) = pkt.split_at(self.key_len);
+        let subkey = derive_subkey(&self.master, salt, self.key_len)?;
+        let cipher = self.method.cipher(&subkey)?;
+        let plain = cipher.decrypt(&[0u8; 12], enc)?;
+        super::udp::parse_addr_port(&plain, 0)
+    }
+
+    pub(crate) async fn send_to(&self, host: &str, port: u16, data: &[u8]) -> Result<(), String> {
+        let pkt = self.encrypt_packet(host, port, data)?;
+        self.sock.send(&pkt).await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) async fn recv(&self) -> Result<(String, u16, Vec<u8>), String> {
+        let mut buf = vec![0u8; 65_536];
+        let n = self.sock.recv(&mut buf).await.map_err(|e| e.to_string())?;
+        self.decrypt_packet(&buf[..n])
+    }
+}
+
 /// EVP_BytesToKey (MD5) — как в классическом Shadowsocks.
 fn evp_bytes_to_key(password: &[u8], key_len: usize) -> Vec<u8> {
     let mut key = Vec::new();
@@ -237,6 +314,7 @@ fn inc_nonce(nonce: &mut [u8; 12]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::UdpSocket;
 
     #[test]
     fn evp_known_vector() {
@@ -375,5 +453,58 @@ mod tests {
         let mut buf = [0u8; 8];
         stream.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"hello-ss");
+    }
+
+    #[tokio::test]
+    async fn shadowsocks_udp_roundtrip() {
+        let peer = UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = peer.local_addr().unwrap().port();
+        let method = Method::Aes128;
+        let master = evp_bytes_to_key(b"secret", method.key_len());
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65_535];
+            let (n, from) = peer.recv_from(&mut buf).await.unwrap();
+            let (salt, enc) = buf[..n].split_at(method.key_len());
+            let sub = derive_subkey(&master, salt, method.key_len()).unwrap();
+            let cipher = method.cipher(&sub).unwrap();
+            let plain = cipher.decrypt(&[0u8; 12], enc).unwrap();
+            let (host, target_port, payload) =
+                super::super::udp::parse_addr_port(&plain, 0).unwrap();
+            assert_eq!(host, "example.com");
+            assert_eq!(target_port, 443);
+            assert_eq!(payload, b"hello-udp");
+
+            let mut salt = vec![3u8; method.key_len()];
+            let sub = derive_subkey(&master, &salt, method.key_len()).unwrap();
+            let cipher = method.cipher(&sub).unwrap();
+            let mut reply = Vec::new();
+            encode_addr(&mut reply, "93.184.216.34").unwrap();
+            reply.extend_from_slice(&443u16.to_be_bytes());
+            reply.extend_from_slice(b"pong");
+            salt.extend_from_slice(&cipher.encrypt(&[0u8; 12], &reply).unwrap());
+            peer.send_to(&salt, from).await.unwrap();
+        });
+
+        let server = Server {
+            id: "ss-udp".into(),
+            name: "ss-udp".into(),
+            protocol: "shadowsocks".into(),
+            address: "127.0.0.1".into(),
+            port,
+            outbound: serde_json::json!({
+                "type": "shadowsocks",
+                "server": "127.0.0.1",
+                "server_port": port,
+                "method": "aes-128-gcm",
+                "password": "secret"
+            }),
+            subscription: None,
+        };
+        let udp = SsUdp::open(&server).await.unwrap();
+        udp.send_to("example.com", 443, b"hello-udp").await.unwrap();
+        let (host, port, payload) = udp.recv().await.unwrap();
+        assert_eq!(host, "93.184.216.34");
+        assert_eq!(port, 443);
+        assert_eq!(payload, b"pong");
     }
 }

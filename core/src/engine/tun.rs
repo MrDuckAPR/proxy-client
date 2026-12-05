@@ -1,7 +1,8 @@
 //! Android TUN: пакеты из VpnService превращаем в TCP-потоки и гоним через
-//! обычный outbound-стек. UDP поддерживается только для DNS (порт 53):
-//! DNS уходит через прокси или напрямую для direct-доменов, ответы кэшируются
-//! для маршрутизации TCP по домену; остальной UDP отбрасывается.
+//! обычный outbound-стек. UDP: DNS (порт 53) обрабатывается отдельно с кэшем
+//! доменов для маршрутизации TCP; остальной UDP идёт через переиспользуемые
+//! сессии (direct, SOCKS5, Shadowsocks), неизвестные upstream отклоняются
+//! явной ошибкой в логе.
 
 use super::dns::{self, DomainCache};
 use super::{outbound, relay, BoxStream, LogFn, Stats};
@@ -14,7 +15,6 @@ use std::net::{IpAddr, SocketAddr};
 #[cfg(target_os = "android")]
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "android")]
 use std::task::ready;
@@ -826,9 +826,8 @@ where D: AsyncRead + AsyncWrite + Unpin + Send + 'static
         }
     }));
 
-    // UDP: только DNS. Запрос уходит через прокси или напрямую (для
-    // direct-доменов), при неудаче — вторым путём, чтобы приложение
-    // не осталось без имён.
+    // UDP: DNS обрабатывается отдельно (кэш доменов), остальной трафик идёт
+    // через переиспользуемые сессии: direct, SOCKS5 или Shadowsocks.
     let (udp_read, udp_write) = udp.split();
     let (dns_tx, mut dns_rx) = mpsc::unbounded_channel::<(Vec<u8>, SocketAddr, SocketAddr)>();
     let dns_writer_log = log.clone();
@@ -845,36 +844,48 @@ where D: AsyncRead + AsyncWrite + Unpin + Send + 'static
     let dns_settings = settings.clone();
     let dns_cache = dns_cache.clone();
     let dns_log = log.clone();
-    let dropped = Arc::new(AtomicU64::new(0));
+    let udp_sessions = Arc::new(super::udp::UdpSessions::new(512, Duration::from_secs(120)));
+    let udp_stats = stats.clone();
+    // Ошибку открытия сессии логируем один раз на удалённый адрес (и не больше
+    // 64 адресов), чтобы неподдерживаемый UDP не заливал журнал на каждый пакет.
+    let udp_seen = Arc::new(Mutex::new(std::collections::HashSet::new()));
     tasks.push(tokio::spawn(async move {
         let mut udp_read: netstack_smoltcp::udp::ReadHalf = udp_read;
         while let Some((data, local, remote)) = udp_read.next().await {
             if remote.port() != 53 {
                 let tx = dns_tx.clone();
                 let server = dns_server.clone();
+                let settings = dns_settings.clone();
+                let sessions = udp_sessions.clone();
+                let stats = udp_stats.clone();
+                let seen = udp_seen.clone();
                 let log = dns_log.clone();
                 let target_host = remote.ip().to_string();
                 let target_port = remote.port();
-                let dropped = dropped.clone();
                 tokio::spawn(async move {
-                    // P2 UDP through SOCKS5 UDP ASSOCIATE.
-                    if server.protocol == "socks" {
-                        match outbound::open_udp(&server).await {
-                            Ok(assoc) => {
-                                if let Err(e) = assoc.send_to(&target_host, target_port, &data).await {
-                                    log(format!("UDP {remote}: {e}"));
-                                    return;
-                                }
-                                match assoc.recv_timeout(Duration::from_secs(4)).await {
-                                    Ok((_, _, payload)) => { let _ = tx.send((payload, remote, local)); }
-                                    Err(e) => log(format!("UDP {remote}: {e}")),
-                                }
-                            }
-                            Err(e) => log(format!("UDP {remote}: {e}")),
+                    match sessions
+                        .get_or_create(
+                            (local, remote),
+                            &server,
+                            &settings,
+                            (&target_host, target_port),
+                            tx,
+                            stats,
+                            log.clone(),
+                        )
+                        .await
+                    {
+                        // UDP допускает потери: переполненная очередь сессии
+                        // не должна копить задачи.
+                        Ok(sender) => {
+                            let _ = sender.try_send(data);
                         }
-                    } else {
-                        let n = dropped.fetch_add(1, Ordering::Relaxed);
-                        if n < 3 { log(format!("UDP {remote} не поддерживается для этого upstream")); }
+                        Err(e) => {
+                            let mut seen = seen.lock().unwrap();
+                            if seen.len() < 64 && seen.insert(remote) {
+                                log(format!("UDP {remote}: {e}"));
+                            }
+                        }
                     }
                 });
                 continue;

@@ -24,9 +24,8 @@
 ## Чего пока нет
 
 - Reality, Vision/XTLS, VMess, Hysteria2, TUIC, gRPC, HTTP/2, HTTPUpgrade.
-- UDP через прокси, кроме DNS. QUIC/UDP-приложения будут отваливаться или переходить на TCP.
-- TUN на Windows: приложения, которые игнорируют системный прокси, пока не покрыты.
-- Kill switch и раздельное туннелирование по приложениям на Android.
+- UDP через Trojan и VLESS. UDP через Shadowsocks, SOCKS5 и direct уже работает; QUIC-приложения могут отваливаться.
+- Windows per-app split tunneling (WFP) и полный kill switch на Windows.
 - Маршрутизация по доменам на Android опирается на DNS-кэш: приложения с собственным DoH/DoT могут обойти правила.
 
 ## Сборка Windows

@@ -201,6 +201,9 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
 ### P2 — сеть
 
 - [x] UDP через SOCKS5 UDP ASSOCIATE: локальный listener + upstream relay.
+- [x] TUN UDP-сессии с переиспользованием сокета: direct, SOCKS5 и Shadowsocks
+      (AEAD, отдельный salt на пакет); таблица ограничена 512 сессиями и
+      таймаутом 120 с. Trojan/VLESS UDP отвечают явной ошибкой в журнале.
 - [x] Windows TUN (Wintun): адрес, маршруты, DNS, удаление адаптера при остановке,
       физ. интерфейс для сокетов ядра и маршрутный split tunneling (LAN/direct).
       Per-app split на Windows (WFP) — отдельная задача, не входит в текущий P2.
