@@ -18,12 +18,18 @@ HTTP / SOCKS5 / VLESS / Trojan / Shadowsocks → интернет
 ### Windows
 
 ```
-UI → Rust shell → локальный SOCKS5 + HTTP inbound → routing → outbound
+UI → Rust shell → Wintun TUN → netstack-smoltcp → routing → outbound
                  └→ sys.rs: системный прокси Windows, автозапуск
 ```
 
-TUN на Windows пока не реализован: покрываются приложения, которые уважают
-системный прокси. Это отдельный этап (Wintun + маршруты + DNS).
+TUN на Windows реализован через Wintun и требует запуска от имени
+администратора. Сокеты ядра (соединение к прокси, direct-правила, прямой DNS)
+принудительно привязываются к физическому интерфейсу через
+`IP_UNICAST_IF`/`IPV6_UNICAST_IF`, поэтому нет петли «прокси → собственный TUN».
+Адрес прокси резолвится до установки маршрутов и закрепляется на время сессии.
+LAN-подсети остаются прямыми за счёт более специфичных маршрутов — это
+маршрутный split tunneling. Per-app split tunneling на Windows потребует
+отдельного слоя WFP (см. P2).
 
 ## 2. Из чего состоит код
 
@@ -80,7 +86,8 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
   запуске он поднимается чисто, без серого экрана.
 - Сервис — foreground с постоянным уведомлением и кнопкой «Остановить».
 - `android:stopWithTask="false"` — свайп из недавних не убивает сервис.
-- `START_REDELIVER_INTENT` — система может перезапустить сервис с конфигом.
+- `START_NOT_STICKY` и явный `ACTION_STOP`: сервис не перезапускается со
+  старым интентом после ручной остановки.
 - Состояние сервис пишет в `filesDir/vpn-status.json` атомарно, UI опрашивает
   его через `VpnBridge.status()` раз в секунду.
 - `VpnBridge.syncStatus()` дополнительно подтягивает статус при возврате в
@@ -113,9 +120,11 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
   внутри каталога приложения.
 - TLS-сертификаты проверяются через `webpki-roots`.
 - Нет телеметрии и внешних аналитических SDK.
-- Debug APK не аудирован. Нет kill switch: при падении VPN трафик может
-  пойти напрямую. DNS при недоступности TCP-пути тоже может уйти напрямую.
-- Для чувствительных данных нужен release-билд, kill switch и always-on VPN.
+- Debug APK не аудирован. App-level kill switch (`setBlocking`) и инструкция
+  для always-on есть; системный always-on включается в настройках Android.
+- Windows TUN при аварийном завершении оставляет маршруты в мёртвый адаптер —
+  это fail-closed, но требует повторного запуска от администратора.
+- Для чувствительных данных нужен release-билд и включённый kill switch.
 
 ## 6. План
 
@@ -142,10 +151,13 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
 
 ### P2 — сеть
 
-- [ ] UDP через SOCKS5 UDP ASSOCIATE (DNS уже есть).
-- [ ] Windows TUN (Wintun): маршруты, DNS, split tunneling.
-- [ ] IPv6 DNS и корректная работа в IPv6-only сетях.
-- [ ] Health-check и автоматический выбор лучшего сервера.
+- [x] UDP через SOCKS5 UDP ASSOCIATE: локальный listener + upstream relay.
+- [x] Windows TUN (Wintun): адрес, маршруты, DNS, удаление адаптера при остановке,
+      физ. интерфейс для сокетов ядра и маршрутный split tunneling (LAN/direct).
+      Per-app split на Windows (WFP) — отдельная задача, не входит в текущий P2.
+- [x] IPv6 DNS и корректная работа в IPv6-only сетях (адрес/маршрут/DNS v6).
+- [x] Health-check и автоматический выбор лучшего сервера.
+- [ ] Runtime-проверка: Windows TUN под администратором, Pixel, IPv6-only сеть.
 
 ### P3 — протоколы
 

@@ -4,7 +4,6 @@ use serde_json::Value;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 pub fn text<'a>(ob: &'a Value, key: &str) -> Option<&'a str> {
     ob.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
@@ -21,7 +20,7 @@ pub async fn dial(server: &Server) -> Result<BoxStream, String> {
     if host.is_empty() || port == 0 {
         return Err("в сервере нет адреса или порта".into());
     }
-    let fut = TcpStream::connect((host, port));
+    let fut = super::netutil::tcp_connect(host, port);
     let stream = tokio::time::timeout(Duration::from_secs(15), fut)
         .await
         .map_err(|_| format!("таймаут подключения к {host}:{port}"))?
@@ -53,7 +52,7 @@ pub async fn open_udp(server: &Server) -> Result<super::udp::UdpAssociation, Str
 }
 
 pub async fn direct(host: &str, port: u16) -> Result<BoxStream, String> {
-    let fut = TcpStream::connect((host, port));
+    let fut = super::netutil::tcp_connect(host, port);
     let stream = tokio::time::timeout(Duration::from_secs(15), fut)
         .await
         .map_err(|_| format!("таймаут подключения к {host}:{port}"))?

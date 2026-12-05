@@ -6,6 +6,7 @@
 #[cfg(any(target_os = "android", windows, test))]
 mod dns;
 mod http;
+mod netutil;
 mod outbound;
 mod relay;
 mod routing;

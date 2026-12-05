@@ -106,7 +106,7 @@ function modeHint(mode) {
   if (mode === 'tun') {
     return S.platform === 'android'
       ? 'Весь трафик телефона идёт через сервер. Android один раз попросит разрешение VPN.'
-      : 'Windows TUN/Wintun: требуется wintun.dll, права администратора, системные маршруты и DNS.';
+      : 'Windows TUN/Wintun: весь трафик через сервер. Нужен запуск Vela от имени администратора; wintun.dll встроена в exe.';
   }
   if (mode === 'system') {
     return 'Включает системный прокси Windows для текущего пользователя. Права администратора не нужны.';

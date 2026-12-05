@@ -66,6 +66,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(dir: PathBuf) -> Self {
         let path = dir.join("data.json");
+        #[allow(unused_mut)]
         let mut data = match std::fs::read_to_string(&path) {
             Ok(text) => {
                 // PowerShell `Set-Content -Encoding UTF8` добавляет BOM.

@@ -37,3 +37,10 @@ netstack-smoltcp = "0.2.5"
 
 [target.'cfg(windows)'.dependencies]
 wintun = "0.5.1"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_UI_Shell",
+] }

@@ -4546,6 +4546,7 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "webpki-roots 0.26.11",
+ "windows-sys 0.59.0",
  "wintun",
 ]
 

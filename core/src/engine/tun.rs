@@ -263,6 +263,8 @@ pub struct TunHandle {
     stop: Option<oneshot::Sender<()>>,
     kill: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
+    #[cfg(windows)]
+    cleanup: Option<WindowsCleanup>,
 }
 
 impl TunHandle {
@@ -277,6 +279,16 @@ impl TunHandle {
         }
         for task in tasks {
             let _ = task.await;
+        }
+        #[cfg(windows)]
+        {
+            // Даём blocking-receive заметить shutdown сессии, затем удаляем
+            // адаптер — вместе с ним Windows убирает маршруты, адреса и DNS.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if let Some(mut cleanup) = self.cleanup.take() {
+                cleanup.delete();
+            }
+            super::netutil::clear_windows_egress();
         }
     }
 }
@@ -294,47 +306,365 @@ pub async fn start_tun(
 }
 
 /// Запустить VPN-стек поверх Windows Wintun.
-/// `wintun.dll` ищется в `VELA_WINTUN_DLL` или рядом с exe; нужны права администратора.
+///
+/// `wintun.dll` ищется в `VELA_WINTUN_DLL`, рядом с exe, либо распаковывается
+/// из встроенной в бинарь копии. Нужны права администратора.
 #[cfg(windows)]
 pub async fn start_tun_windows(
     server: Server,
     settings: Settings,
     log: LogFn,
 ) -> Result<TunHandle, String> {
-    const ADAPTER_NAME: &str = "Vela";
-    let dll = if let Ok(dll) = std::env::var("VELA_WINTUN_DLL") {
-        dll
-    } else {
-        std::env::current_exe().ok()
-            .and_then(|p| p.parent().map(|p| p.join("wintun.dll")))
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "wintun.dll".into())
-    };
-    let wintun = unsafe { wintun::load_from_path(&dll) }.map_err(|e| format!("Wintun dll {dll}: {e}"))?;
-    let adapter = match wintun::Adapter::open(&wintun, ADAPTER_NAME) {
-        Ok(a) => a,
-        Err(_) => wintun::Adapter::create(&wintun, ADAPTER_NAME, "Vela", None).map_err(|e| format!("Wintun adapter: {e}"))?,
-    };
-    let session = Arc::new(adapter.start_session(wintun::MAX_RING_CAPACITY).map_err(|e| format!("Wintun session: {e}"))?);
-    apply_windows_tun_network(ADAPTER_NAME);
-    let device = WindowsTunDevice::new(session, adapter);
-    start_tun_device(device, server, settings, log).await
+    ensure_admin()?;
+    let dll = wintun_dll_path()?;
+    let wintun = unsafe { wintun::load_from_path(&dll) }
+        .map_err(|e| format!("Wintun DLL {}: {e}", dll.display()))?;
+
+    // Адаптер мог остаться после аварийного завершения — удаляем, чтобы
+    // не тащить старые маршруты/DNS и не получить конфликт имени.
+    if let Ok(old) = wintun::Adapter::open(&wintun, WINTUN_ADAPTER) {
+        delete_adapter(old);
+    }
+    let adapter = wintun::Adapter::create(&wintun, WINTUN_ADAPTER, "Vela", None)
+        .map_err(|e| format!("Wintun adapter (нужны права администратора): {e}"))?;
+
+    // Физический выход и адреса прокси определяем ДО установки маршрутов TUN.
+    super::netutil::clear_windows_egress();
+    let v4 = best_interface(IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)));
+    let v6 = best_interface(IpAddr::V6(std::net::Ipv6Addr::new(
+        0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111,
+    )));
+    super::netutil::set_windows_egress(v4, v6);
+    log(format!(
+        "TUN: физический выход IPv4 if={v4}, IPv6 if={v6}"
+    ));
+
+    let proxy_host = outbound::text(&server.outbound, "server").unwrap_or(&server.address);
+    match tokio::net::lookup_host((proxy_host, server.port)).await {
+        Ok(addrs) => {
+            let ips: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+            if !ips.is_empty() {
+                super::netutil::pin_host(proxy_host, ips.clone());
+                super::netutil::pin_host(&server.address, ips);
+            }
+        }
+        Err(e) => log(format!(
+            "TUN: не удалось заранее резолвить {proxy_host}: {e}; прямое соединение может не работать"
+        )),
+    }
+
+    let index = adapter
+        .get_adapter_index()
+        .map_err(|e| format!("Wintun index: {e}"))?;
+    let session = Arc::new(
+        adapter
+            .start_session(wintun::MAX_RING_CAPACITY)
+            .map_err(|e| format!("Wintun session: {e}"))?,
+    );
+
+    if let Err(e) = configure_windows_tun(&adapter, index, v6 != 0) {
+        super::netutil::clear_windows_egress();
+        delete_adapter(adapter);
+        return Err(e);
+    }
+    log("TUN: адрес, маршруты и DNS настроены".into());
+
+    let device = WindowsTunDevice::new(session, adapter.clone());
+    match start_tun_device(device, server, settings, log).await {
+        Ok(mut handle) => {
+            handle.cleanup = Some(WindowsCleanup {
+                adapter: Some(adapter),
+            });
+            Ok(handle)
+        }
+        Err(e) => {
+            super::netutil::clear_windows_egress();
+            delete_adapter(adapter);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(windows)]
-fn apply_windows_tun_network(name: &str) {
-    // На Windows routing/DNS отдаём системе netsh. Требуются права администратора.
-    // P2 split tunneling на Android реализован через VPN-пакеты; Windows per-app routing здесь не включаем.
-    let commands: Vec<Vec<String>> = vec![
-        vec!["interface".into(), "ipv4".into(), "set".into(), "address".into(), format!("name={name}"), "static".into(), "10.111.0.2".into(), "255.255.255.255".into()],
-        vec!["interface".into(), "ipv4".into(), "add".into(), "route".into(), "0.0.0.0/0".into(), name.into(), "10.111.0.1".into(), "store=active".into()],
-        vec!["interface".into(), "ipv4".into(), "set".into(), "dns".into(), format!("name={name}"), "static".into(), "1.1.1.1".into(), "primary".into()],
-        vec!["interface".into(), "ipv6".into(), "add".into(), "dnsservers".into(), format!("name={name}"), "address=2606:4700:4700::1111".into(), "index=2".into(), "no".into()],
-        vec!["interface".into(), "ipv6".into(), "set".into(), "address".into(), format!("interface={name}"), "address=fd00:111::2".into()],
-        vec!["interface".into(), "ipv6".into(), "add".into(), "route".into(), "::/0".into(), name.into(), "store=active".into()],
-    ];
-    for args in commands {
-        let _ = std::process::Command::new("netsh").args(args).output();
+const WINTUN_ADAPTER: &str = "Vela";
+
+#[cfg(windows)]
+const EMBEDDED_WINTUN: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/resources/wintun.dll"));
+
+#[cfg(windows)]
+fn wintun_dll_path() -> Result<std::path::PathBuf, String> {
+    use sha2::{Digest, Sha256};
+
+    if let Ok(p) = std::env::var("VELA_WINTUN_DLL") {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() {
+            return Ok(p);
+        }
+        return Err(format!("VELA_WINTUN_DLL={} не найден", p.display()));
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+    {
+        let p = dir.join("wintun.dll");
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    // Самодостаточный fallback: DLL вшита в бинарь. Имя по хэшу, чтобы
+    // обновление exe не пыталось перезаписать уже загруженную DLL.
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Vela")
+        .join("bin");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Wintun: создать {}: {e}", dir.display()))?;
+    let hash = hex::encode(Sha256::digest(EMBEDDED_WINTUN));
+    let path = dir.join(format!("wintun-{}.dll", &hash[..16]));
+    if !path.is_file() {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, EMBEDDED_WINTUN)
+            .map_err(|e| format!("Wintun: записать {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path)
+            .map_err(|e| format!("Wintun: переименовать {}: {e}", tmp.display()))?;
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn ensure_admin() -> Result<(), String> {
+    if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
+        Ok(())
+    } else {
+        Err("TUN на Windows требует прав администратора: закройте Vela и запустите exe через «Запуск от имени администратора».".into())
+    }
+}
+
+#[cfg(windows)]
+fn configure_windows_tun(
+    adapter: &wintun::Adapter,
+    index: u32,
+    ipv6: bool,
+) -> Result<(), String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    adapter
+        .set_mtu(MTU)
+        .map_err(|e| format!("TUN MTU: {e}"))?;
+
+    // IPv4: /24 без auto-gateway. Маршрут по умолчанию добавляем сами,
+    // иначе netsh создаст дубликат и CreateIpForwardEntry2 вернёт ошибку.
+    adapter
+        .set_network_addresses_tuple(
+            IpAddr::V4(Ipv4Addr::new(10, 111, 0, 2)),
+            IpAddr::V4(Ipv4Addr::new(255, 255, 255, 0)),
+            None,
+        )
+        .map_err(|e| format!("TUN IPv4: {e}"))?;
+
+    if ipv6 {
+        netsh(&[
+            "interface",
+            "ipv6",
+            "add",
+            "address",
+            "interface=Vela",
+            "address=fd00:111::2/64",
+        ])
+        .map_err(|e| format!("TUN IPv6: {e}"))?;
+    }
+
+    adapter
+        .set_dns_servers(&[
+            IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+            IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
+        ])
+        .map_err(|e| format!("TUN DNS: {e}"))?;
+
+    add_route(
+        index,
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        0,
+        IpAddr::V4(Ipv4Addr::new(10, 111, 0, 1)),
+    )?;
+    if ipv6 {
+        add_route(
+            index,
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            0,
+            IpAddr::V6(Ipv6Addr::new(0xfd00, 0x111, 0, 0, 0, 0, 0, 1)),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn netsh(args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new("netsh")
+        .args(args)
+        .output()
+        .map_err(|e| format!("netsh: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(format!(
+            "netsh {}: {}",
+            args.join(" "),
+            err.trim()
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn add_route(
+    index: u32,
+    dest: IpAddr,
+    prefix_len: u8,
+    next_hop: IpAddr,
+) -> Result<(), String> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        ConvertInterfaceIndexToLuid, CreateIpForwardEntry2, InitializeIpForwardEntry,
+        MIB_IPFORWARD_ROW2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+
+    unsafe {
+        let mut luid: NET_LUID_LH = std::mem::zeroed();
+        let rc = ConvertInterfaceIndexToLuid(index, &mut luid);
+        if rc != 0 {
+            return Err(format!("TUN route: LUID интерфейса {index}, код {rc}"));
+        }
+        let mut row: MIB_IPFORWARD_ROW2 = std::mem::zeroed();
+        InitializeIpForwardEntry(&mut row);
+        row.InterfaceLuid = luid;
+        row.InterfaceIndex = index;
+        row.DestinationPrefix.Prefix = windows_sockaddr(dest);
+        row.DestinationPrefix.PrefixLength = prefix_len;
+        row.NextHop = windows_sockaddr(next_hop);
+        row.Metric = 0;
+        let rc = CreateIpForwardEntry2(&row);
+        if rc != 0 && rc != 5010 {
+            return Err(format!("TUN route {dest}/{prefix_len}: код {rc}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_sockaddr(ip: IpAddr) -> windows_sys::Win32::Networking::WinSock::SOCKADDR_INET {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_INET};
+
+    unsafe {
+        let mut sa: SOCKADDR_INET = std::mem::zeroed();
+        match ip {
+            IpAddr::V4(v4) => {
+                sa.Ipv4.sin_family = AF_INET;
+                sa.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                sa.Ipv6.sin6_family = AF_INET6;
+                sa.Ipv6.sin6_addr.u.Byte = v6.octets();
+            }
+        }
+        sa
+    }
+}
+
+#[cfg(windows)]
+fn best_interface(dest: IpAddr) -> u32 {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetBestRoute2, MIB_IPFORWARD_ROW2,
+    };
+    use windows_sys::Win32::Networking::WinSock::SOCKADDR_INET;
+
+    unsafe {
+        let mut row: MIB_IPFORWARD_ROW2 = std::mem::zeroed();
+        let mut src: SOCKADDR_INET = std::mem::zeroed();
+        let sa = windows_sockaddr(dest);
+        let rc = GetBestRoute2(
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &sa,
+            0,
+            &mut row,
+            &mut src,
+        );
+        if rc == 0 {
+            row.InterfaceIndex
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(windows)]
+fn delete_adapter(adapter: Arc<wintun::Adapter>) {
+    match Arc::try_unwrap(adapter) {
+        Ok(adapter) => {
+            let _ = adapter.delete();
+        }
+        Err(adapter) => {
+            // Сессия ещё жива: хотя бы выключаем интерфейс, чтобы маршруты
+            // и DNS перестали влиять на систему.
+            let name = adapter
+                .get_name()
+                .unwrap_or_else(|_| WINTUN_ADAPTER.to_string());
+            let _ = std::process::Command::new("netsh")
+                .args([
+                    "interface",
+                    "set",
+                    "interface",
+                    &format!("name={name}"),
+                    "admin=disable",
+                ])
+                .output();
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WindowsCleanup {
+    adapter: Option<Arc<wintun::Adapter>>,
+}
+
+#[cfg(windows)]
+impl WindowsCleanup {
+    fn delete(&mut self) {
+        if let Some(adapter) = self.adapter.take() {
+            delete_adapter(adapter);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsCleanup {
+    fn drop(&mut self) {
+        self.delete();
+    }
+}
+
+#[cfg(all(windows, test))]
+mod windows_tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    /// Проверяет FFI-структуры GetBestRoute2 на реальной таблице маршрутов.
+    #[test]
+    fn best_route_returns_interface() {
+        let index = best_interface(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)));
+        assert!(index != 0, "GetBestRoute2 не вернул физический интерфейс");
+    }
+
+    /// Встроенная wintun.dll должна распаковываться и загружаться без admin.
+    #[test]
+    fn embedded_wintun_loads() {
+        let path = wintun_dll_path().expect("wintun.dll path");
+        assert!(path.is_file(), "{}", path.display());
+        unsafe { wintun::load_from_path(&path) }.expect("load wintun.dll");
     }
 }
 
@@ -468,9 +798,11 @@ where D: AsyncRead + AsyncWrite + Unpin + Send + 'static
                     super::routing::should_direct(&host, &settings)
                 };
                 let opened: Result<BoxStream, String> = if direct {
-                    match timeout(Duration::from_secs(12), tokio::net::TcpStream::connect(target)).await {
-                        Ok(Ok(s)) => Ok(Box::new(s)),
-                        Ok(Err(e)) => Err(e.to_string()),
+                    match timeout(
+                        Duration::from_secs(12),
+                        outbound::direct(&target.ip().to_string(), target.port()),
+                    ).await {
+                        Ok(r) => r,
                         Err(_) => Err("таймаут".into()),
                     }
                 } else {
@@ -563,7 +895,14 @@ where D: AsyncRead + AsyncWrite + Unpin + Send + 'static
         }
     }));
 
-    Ok(TunHandle { stats, stop: Some(stop_tx), kill: kill_tx, tasks })
+    Ok(TunHandle {
+        stats,
+        stop: Some(stop_tx),
+        kill: kill_tx,
+        tasks,
+        #[cfg(windows)]
+        cleanup: None,
+    })
 }
 
 /// netstack может отдать IPv4 как `::ffff:a.b.c.d`; кэш DNS хранит чистый IPv4.
@@ -660,7 +999,7 @@ async fn dns_udp_direct(query: &[u8]) -> Result<Vec<u8>, String> {
     // IPv4 + IPv6 direct DNS, для IPv6-only сетей.
     for dns in DNS_SERVERS {
         let bind = if dns.contains(':') { "[::]:0" } else { "0.0.0.0:0" };
-        let sock = match tokio::net::UdpSocket::bind(bind).await {
+        let sock = match super::netutil::udp_bind(bind.parse().unwrap()).await {
             Ok(s) => s,
             Err(e) => { last = e.to_string(); continue; }
         };

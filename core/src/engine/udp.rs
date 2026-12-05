@@ -24,7 +24,7 @@ impl UdpAssociation {
         let user = outbound::text(ob, "username").map(str::to_string);
         let pass = outbound::text(ob, "password").unwrap_or("").to_string();
 
-        let mut control = TcpStream::connect((host, port)).await.map_err(|e| e.to_string())?;
+        let mut control = super::netutil::tcp_connect(host, port).await.map_err(|e| e.to_string())?;
         let _ = control.set_nodelay(true);
         socks_handshake(&mut control, user.as_deref(), &pass).await?;
 
@@ -40,13 +40,13 @@ impl UdpAssociation {
         let mut relay = resolve(&relay_host, relay_port).await?;
         if relay.ip().is_unspecified() {
             // Некоторые сервера возвращают 0.0.0.0:port; брать IP сервера.
-            if let Ok(mut addrs) = tokio::net::lookup_host((host, relay_port)).await {
-                if let Some(a) = addrs.next() { relay = a; }
+            if let Ok(mut addrs) = super::netutil::resolve_host(host, relay_port).await {
+                if let Some(a) = addrs.drain(..).next() { relay = a; }
             }
         }
 
         let bind = if relay.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-        let sock = UdpSocket::bind(bind).await.map_err(|e| e.to_string())?;
+        let sock = super::netutil::udp_bind(bind.parse().unwrap()).await.map_err(|e| e.to_string())?;
         sock.connect(relay).await.map_err(|e| e.to_string())?;
         Ok(Self { _control: Box::new(control), sock })
     }
@@ -103,7 +103,7 @@ async fn read_addr<R: AsyncReadExt + Unpin>(stream: &mut R, atyp: u8) -> Result<
 }
 
 async fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
-    tokio::net::lookup_host((host, port)).await.map_err(|e| e.to_string())?.next().ok_or("не удалось резолвить UDP relay".into())
+    super::netutil::resolve_host(host, port).await.map_err(|e| e.to_string())?.into_iter().next().ok_or("не удалось резолвить UDP relay".into())
 }
 
 pub fn parse_udp_packet(pkt: &[u8]) -> Result<(String, u16, Vec<u8>), String> {
