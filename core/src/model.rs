@@ -30,6 +30,18 @@ pub enum Mode {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum DnsMode {
+    /// Обычный путь: direct UDP для direct-доменов, иначе TCP через прокси.
+    #[default]
+    Auto,
+    /// DNS over TLS: шифрованный DNS, без fallback в открытый UDP.
+    Dot,
+    /// DNS over HTTPS: шифрованный DNS, без fallback в открытый UDP.
+    Doh,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum SplitMode {
     /// Весь трафик идёт через VPN, кроме самого приложения Vela.
     #[default]
@@ -60,6 +72,13 @@ pub struct Settings {
     pub kill_switch: bool,
     /// P2 health-check: перед подключением выбрать сервер с минимальной TCP-задержкой.
     pub auto_select_best: bool,
+    /// Как отправлять DNS-запросы из TUN.
+    pub dns_mode: DnsMode,
+    /// DoT: `адрес:порт` (по умолчанию `1.1.1.1:853`); DoH: URL
+    /// (по умолчанию `https://cloudflare-dns.com/dns-query`).
+    pub dns_server: String,
+    /// IP для подключения к DoH-серверу (чтобы не резолвить его через себя).
+    pub dns_bootstrap: String,
     /// Android per-app split tunneling.
     pub split_mode: SplitMode,
     /// Android package names. Собственный пакет Vela всегда вне VPN.
@@ -81,6 +100,9 @@ impl Default for Settings {
             festive: true,
             kill_switch: false,
             auto_select_best: false,
+            dns_mode: DnsMode::Auto,
+            dns_server: String::new(),
+            dns_bootstrap: String::new(),
             split_mode: SplitMode::Off,
             split_apps: vec![],
         }

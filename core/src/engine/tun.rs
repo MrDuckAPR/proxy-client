@@ -6,7 +6,7 @@
 
 use super::dns::{self, DomainCache};
 use super::{outbound, relay, BoxStream, LogFn, Stats};
-use crate::model::{Server, Settings};
+use crate::model::{DnsMode, Server, Settings};
 use futures_util::{SinkExt, StreamExt};
 use netstack_smoltcp::{StackBuilder, TcpListener};
 use std::collections::VecDeque;
@@ -931,31 +931,44 @@ async fn dns_query(
     cache: &Mutex<DomainCache>,
 ) -> Result<Vec<u8>, String> {
     let name = dns::query_name(query);
-    let direct = name
-        .as_deref()
-        .map(|n| super::routing::should_direct(n, settings))
-        .unwrap_or(false)
-        && !settings.kill_switch;
 
-    // Для direct-доменов сначала спрашиваем напрямую, для остальных — через
-    // прокси. Kill switch запрещает любой fallback в direct.
-    let resp = if direct {
-        match dns_udp_direct(query).await {
-            Ok(resp) => resp,
-            Err(_) => timeout(Duration::from_secs(6), dns_tcp(server, settings, query))
-                .await
-                .map_err(|_| "DNS: таймаут TCP".to_string())??,
-        }
-    } else if !settings.kill_switch {
-        match timeout(Duration::from_secs(6), dns_tcp(server, settings, query)).await {
-            Ok(Ok(resp)) => resp,
-            _ => dns_udp_direct(query).await?,
-        }
-    } else {
-        // Kill switch: DNS не должен утекать напрямую при падении proxy-пути.
-        timeout(Duration::from_secs(6), dns_tcp(server, settings, query))
+    // DoT/DoH никогда не откатываются в открытый DNS: ошибка шифрованного
+    // канала возвращается приложению, а не превращается в утечку.
+    let resp = match settings.dns_mode {
+        DnsMode::Dot => timeout(Duration::from_secs(8), dns_dot(server, settings, query))
             .await
-            .map_err(|_| "DNS: таймаут TCP".to_string())??
+            .map_err(|_| "DNS: таймаут DoT".to_string())??,
+        DnsMode::Doh => timeout(Duration::from_secs(8), dns_doh(server, settings, query))
+            .await
+            .map_err(|_| "DNS: таймаут DoH".to_string())??,
+        DnsMode::Auto => {
+            let direct = name
+                .as_deref()
+                .map(|n| super::routing::should_direct(n, settings))
+                .unwrap_or(false)
+                && !settings.kill_switch;
+
+            // Для direct-доменов сначала спрашиваем напрямую, для остальных —
+            // через прокси. Kill switch запрещает любой fallback в direct.
+            if direct {
+                match dns_udp_direct(query).await {
+                    Ok(resp) => resp,
+                    Err(_) => timeout(Duration::from_secs(6), dns_tcp(server, settings, query))
+                        .await
+                        .map_err(|_| "DNS: таймаут TCP".to_string())??,
+                }
+            } else if !settings.kill_switch {
+                match timeout(Duration::from_secs(6), dns_tcp(server, settings, query)).await {
+                    Ok(Ok(resp)) => resp,
+                    _ => dns_udp_direct(query).await?,
+                }
+            } else {
+                // Kill switch: DNS не должен утекать напрямую при падении proxy-пути.
+                timeout(Duration::from_secs(6), dns_tcp(server, settings, query))
+                    .await
+                    .map_err(|_| "DNS: таймаут TCP".to_string())??
+            }
+        }
     };
 
     // Ответ мог прийти любым путём; в обоих случаях запоминаем IP → домен.
@@ -1005,6 +1018,92 @@ async fn dns_tcp(server: &Server, settings: &Settings, query: &[u8]) -> Result<V
     Err(last)
 }
 
+async fn dns_dot(server: &Server, settings: &Settings, query: &[u8]) -> Result<Vec<u8>, String> {
+    if query.len() > 65_535 {
+        return Err("DNS-запрос слишком большой".into());
+    }
+    let raw = settings.dns_server.trim();
+    let (host, port) = split_host_port(if raw.is_empty() { "1.1.1.1:853" } else { raw }, 853)?;
+    let mut stream = outbound::open(server, &host, port, settings).await?;
+    let sni = if host.parse::<IpAddr>().is_ok() {
+        "cloudflare-dns.com".to_string()
+    } else {
+        host.clone()
+    };
+    let tls = serde_json::json!({ "tls": { "enabled": true, "server_name": sni } });
+    stream = super::tls::maybe_wrap(stream, &tls, &host).await?;
+
+    let mut framed = Vec::with_capacity(query.len() + 2);
+    framed.extend_from_slice(&(query.len() as u16).to_be_bytes());
+    framed.extend_from_slice(query);
+    stream
+        .write_all(&framed)
+        .await
+        .map_err(|e| format!("DoT: {e}"))?;
+
+    let mut len = [0u8; 2];
+    stream
+        .read_exact(&mut len)
+        .await
+        .map_err(|e| format!("DoT: {e}"))?;
+    let n = u16::from_be_bytes(len) as usize;
+    if n == 0 {
+        return Err("DoT: пустой ответ".into());
+    }
+    let mut resp = vec![0u8; n];
+    stream
+        .read_exact(&mut resp)
+        .await
+        .map_err(|e| format!("DoT: {e}"))?;
+    Ok(resp)
+}
+
+async fn dns_doh(server: &Server, settings: &Settings, query: &[u8]) -> Result<Vec<u8>, String> {
+    let raw = settings.dns_server.trim();
+    let url = if raw.is_empty() {
+        "https://cloudflare-dns.com/dns-query"
+    } else {
+        raw
+    };
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or("DoH: нужен https:// URL")?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/dns-query"),
+    };
+    let (host, port) = split_host_port(authority, 443)?;
+    if host.is_empty() {
+        return Err("DoH: нет хоста".into());
+    }
+    // Bootstrap-IP: адрес DoH-сервера нельзя резолвить через наш же DNS.
+    let bootstrap = settings.dns_bootstrap.trim();
+    let bootstrap = if bootstrap.is_empty() { "1.1.1.1" } else { bootstrap };
+    let mut stream = outbound::open(server, bootstrap, port, settings).await?;
+    let tls = serde_json::json!({ "tls": { "enabled": true, "server_name": host } });
+    stream = super::tls::maybe_wrap(stream, &tls, &host).await?;
+    super::doh::exchange(&mut stream, &host, path, query).await
+}
+
+fn split_host_port(s: &str, default_port: u16) -> Result<(String, u16), String> {
+    if let Some(rest) = s.strip_prefix('[') {
+        let end = rest.find(']').ok_or("DNS: неверный IPv6-адрес")?;
+        let host = &rest[..end];
+        let port = rest[end + 1..]
+            .strip_prefix(':')
+            .map(|p| p.parse::<u16>().map_err(|_| "DNS: неверный порт".to_string()))
+            .transpose()?
+            .unwrap_or(default_port);
+        return Ok((host.to_string(), port));
+    }
+    if let Some((h, p)) = s.rsplit_once(':') {
+        if !h.is_empty() && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+            return Ok((h.to_string(), p.parse().map_err(|_| "DNS: неверный порт".to_string())?));
+        }
+    }
+    Ok((s.to_string(), default_port))
+}
+
 async fn dns_udp_direct(query: &[u8]) -> Result<Vec<u8>, String> {
     let mut last = "DNS: нет доступных серверов".to_string();
     // IPv4 + IPv6 direct DNS, для IPv6-only сетей.
@@ -1030,4 +1129,18 @@ async fn dns_udp_direct(query: &[u8]) -> Result<Vec<u8>, String> {
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod dns_endpoint_tests {
+    use super::split_host_port;
+
+    #[test]
+    fn parses_dot_and_doh_endpoints() {
+        assert_eq!(split_host_port("1.1.1.1:853", 853).unwrap(), ("1.1.1.1".into(), 853));
+        assert_eq!(split_host_port("dns.example", 853).unwrap(), ("dns.example".into(), 853));
+        assert_eq!(split_host_port("[2606:4700::1111]:853", 853).unwrap(), ("2606:4700::1111".into(), 853));
+        assert_eq!(split_host_port("cloudflare-dns.com:443", 443).unwrap(), ("cloudflare-dns.com".into(), 443));
+        assert_eq!(split_host_port("bad:port", 443).unwrap(), ("bad:port".into(), 443));
+    }
 }

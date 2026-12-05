@@ -37,7 +37,7 @@ LAN-подсети остаются прямыми за счёт более сп
 |---|---|---|
 | Ядро | `core/` (`vpn-core`) | Всё сетевое: протоколы, TLS, DNS, routing, TUN, статистика |
 | TUN | `core/src/engine/tun.rs` | `VpnService` fd → netstack-smoltcp, TCP-потоки, перехват DNS |
-| DNS | `core/src/engine/dns.rs` | Разбор ответов, TTL-кэш `IP → домен` |
+| DNS | `core/src/engine/dns.rs`, `doh.rs` | Разбор ответов, TTL-кэш `IP → домен`, DoT и минимальный DoH-клиент |
 | Routing | `core/src/engine/routing.rs` | `proxy_domains` > direct > LAN/RU > режим по умолчанию |
 | Outbound | `core/src/engine/outbound.rs` | Выбор сервера, TLS/WS, HTTP CONNECT, SOCKS5, direct |
 | Протоколы | `vless.rs`, `trojan.rs`, `ss.rs`, `tls.rs`, `ws.rs` | VLESS, Trojan, Shadowsocks AEAD, TLS, WebSocket |
@@ -71,6 +71,11 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
 4. `netstack-smoltcp` принимает IP-пакеты и отдаёт TCP-потоки.
 5. DNS (UDP/53) перехватывается: для проксируемых доменов запрос идёт TCP
    через upstream, для direct — напрямую. Ответ кэшируется по TTL.
+   В настройках можно включить DoT (`dns_mode: dot`, по умолчанию
+   `1.1.1.1:853`) или DoH (`dns_mode: doh`, по умолчанию
+   `https://cloudflare-dns.com/dns-query`, bootstrap IP `1.1.1.1`).
+   Шифрованный режим не откатывается в открытый UDP/TCP DNS при ошибке,
+   поэтому сбой канала виден как ошибка, а не как утечка.
 6. По `IP → домен` выбирается правило. `proxy_domains` имеет приоритет,
    частные/LAN-адреса идут напрямую.
 7. TCP-поток уходит в `outbound`: HTTP CONNECT, SOCKS5, VLESS, Trojan,

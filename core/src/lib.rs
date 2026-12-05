@@ -6,4 +6,4 @@ pub mod links;
 pub mod model;
 
 pub use links::{is_subscription_url, manual_proxy, parse_bare, parse_link, parse_text, ParseReport};
-pub use model::{Mode, Server, Settings};
+pub use model::{DnsMode, Mode, Server, Settings};
