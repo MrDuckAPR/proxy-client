@@ -176,6 +176,8 @@ async fn vless_server() -> u16 {
                 let Ok(mut remote) = TcpStream::connect((host.as_str(), target_port)).await else {
                     return;
                 };
+                // Ответный заголовок VLESS: version + addons length.
+                let _ = stream.write_all(&[0, 0]).await;
                 let _ = tokio::io::copy_bidirectional(&mut stream, &mut remote).await;
             });
         }

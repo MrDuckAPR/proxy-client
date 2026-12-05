@@ -2,8 +2,10 @@ use super::outbound::dial;
 use super::{tls, ws, BoxStream};
 use crate::model::Server;
 use serde_json::Value;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
 use tokio::sync::Mutex;
 
 pub async fn connect(server: &Server, host: &str, port: u16) -> Result<BoxStream, String> {
@@ -32,7 +34,100 @@ pub async fn connect(server: &Server, host: &str, port: u16) -> Result<BoxStream
     st.write_all(&header)
         .await
         .map_err(|e| format!("VLESS: {e}"))?;
-    Ok(st)
+    Ok(Box::new(VlessStream { inner: st, state: HeaderState::Base { buf: [0; 2], read: 0 } }))
+}
+
+/// Ответный заголовок VLESS (`version`, `addons length`, addons) приходит
+/// перед данными. Читаем его лениво при первом чтении, чтобы не блокировать
+/// connect() в ожидании ответа сервера.
+enum HeaderState {
+    Base { buf: [u8; 2], read: usize },
+    Addons { left: usize },
+    Done,
+}
+
+struct VlessStream {
+    inner: BoxStream,
+    state: HeaderState,
+}
+
+impl AsyncRead for VlessStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            match &mut this.state {
+                HeaderState::Done => return Pin::new(&mut this.inner).poll_read(cx, buf),
+                HeaderState::Base { buf: b, read } => {
+                    let mut tmp = [0u8; 2];
+                    let mut rb = ReadBuf::new(&mut tmp[*read..]);
+                    match Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
+                        Poll::Ready(Ok(())) => {
+                            let n = rb.filled().len();
+                            if n == 0 {
+                                return Poll::Ready(Err(std::io::Error::new(
+                                    std::io::ErrorKind::UnexpectedEof,
+                                    "VLESS: нет ответного заголовка",
+                                )));
+                            }
+                            *read += n;
+                            if *read == 2 {
+                                let addons = b[1] as usize;
+                                this.state = if addons == 0 {
+                                    HeaderState::Done
+                                } else {
+                                    HeaderState::Addons { left: addons }
+                                };
+                            }
+                        }
+                        other => return other,
+                    }
+                }
+                HeaderState::Addons { left } => {
+                    let mut tmp = [0u8; 64];
+                    let n = (*left).min(tmp.len());
+                    let mut rb = ReadBuf::new(&mut tmp[..n]);
+                    match Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
+                        Poll::Ready(Ok(())) => {
+                            let got = rb.filled().len();
+                            if got == 0 {
+                                return Poll::Ready(Err(std::io::Error::new(
+                                    std::io::ErrorKind::UnexpectedEof,
+                                    "VLESS: обрезанный ответный заголовок",
+                                )));
+                            }
+                            *left -= got;
+                            if *left == 0 {
+                                this.state = HeaderState::Done;
+                            }
+                        }
+                        other => return other,
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl AsyncWrite for VlessStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
 }
 
 /// VLESS UDP поверх TCP: заголовок с командой 2 и целью, далее пакеты
