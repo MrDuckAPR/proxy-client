@@ -24,7 +24,7 @@
 ## Чего пока нет
 
 - Reality, Vision/XTLS, VMess, Hysteria2, TUIC, gRPC, HTTP/2, HTTPUpgrade.
-- UDP через Trojan и VLESS. UDP через Shadowsocks, SOCKS5 и direct уже работает; QUIC-приложения могут отваливаться.
+- UDP через HTTP-прокси. QUIC/UDP-приложения могут отваливаться при нестабильном netstack.
 - Windows per-app split tunneling (WFP) и полный kill switch на Windows.
 - Маршрутизация по доменам на Android опирается на DNS-кэш: приложения с собственным DoH/DoT могут обойти правила.
 
