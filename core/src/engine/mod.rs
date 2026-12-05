@@ -16,6 +16,7 @@ mod tls;
 mod udp;
 mod trojan;
 mod vless;
+mod vmess;
 mod ws;
 
 #[cfg(any(target_os = "android", windows))]

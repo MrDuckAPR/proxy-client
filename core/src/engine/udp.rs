@@ -1,4 +1,4 @@
-use super::{outbound, ss, trojan, vless, LogFn, Stats};
+use super::{outbound, ss, trojan, vless, vmess, LogFn, Stats};
 use crate::model::{Server, Settings};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -171,6 +171,7 @@ pub enum UdpOutbound {
     Shadowsocks(ss::SsUdp),
     Trojan(trojan::TrojanUdp),
     Vless(vless::VlessUdp),
+    Vmess(vmess::VmessUdp),
     Direct { sock: UdpSocket, target: (String, u16) },
 }
 
@@ -191,6 +192,7 @@ impl UdpOutbound {
             "shadowsocks" => Ok(Self::Shadowsocks(ss::SsUdp::open(server).await?)),
             "trojan" => Ok(Self::Trojan(trojan::TrojanUdp::open(server, target.0, target.1).await?)),
             "vless" => Ok(Self::Vless(vless::VlessUdp::open(server, target.0, target.1).await?)),
+            "vmess" => Ok(Self::Vmess(vmess::VmessUdp::open(server, target.0, target.1).await?)),
             "http" => Err("UDP через HTTP-прокси не поддерживается".into()),
             other => Err(format!("UDP через {other} не поддерживается")),
         }
@@ -202,6 +204,7 @@ impl UdpOutbound {
             Self::Shadowsocks(s) => s.send_to(host, port, data).await,
             Self::Trojan(t) => t.send_to(host, port, data).await,
             Self::Vless(v) => v.send_to(host, port, data).await,
+            Self::Vmess(v) => v.send_to(host, port, data).await,
             Self::Direct { sock, .. } => {
                 sock.send(data).await.map_err(|e| e.to_string())?;
                 Ok(())
@@ -215,6 +218,7 @@ impl UdpOutbound {
             Self::Shadowsocks(s) => s.recv().await,
             Self::Trojan(t) => t.recv().await,
             Self::Vless(v) => v.recv().await,
+            Self::Vmess(v) => v.recv().await,
             Self::Direct { sock, target } => {
                 let mut buf = vec![0u8; 65_536];
                 let n = sock.recv(&mut buf).await.map_err(|e| e.to_string())?;

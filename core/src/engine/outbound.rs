@@ -1,4 +1,4 @@
-use super::{ss, tls, trojan, vless, BoxStream};
+use super::{ss, tls, trojan, vless, vmess, BoxStream};
 use crate::model::{Server, Settings};
 use serde_json::Value;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -40,7 +40,7 @@ pub async fn open(server: &Server, host: &str, port: u16, settings: &Settings) -
         "shadowsocks" => ss::connect(server, host, port).await,
         "socks" => socks_upstream(server, host, port).await,
         "http" => http_upstream(server, host, port).await,
-        "vmess" => Err("VMess пока не реализован в Rust-ядре. Используйте VLESS/Trojan/Shadowsocks.".into()),
+        "vmess" => vmess::connect(server, host, port).await,
         "hysteria2" | "tuic" => Err(format!("{} использует QUIC и пока не реализован в Rust-ядре", server.protocol)),
         other => Err(format!("протокол «{other}» пока не реализован в Rust-ядре")),
     }

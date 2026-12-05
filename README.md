@@ -10,7 +10,7 @@
 
 - **Windows:** локальный mixed-прокси (SOCKS5 + HTTP CONNECT) и системный прокси Windows для текущего пользователя.
 - **Android:** настоящий `VpnService` + TUN. Трафик приложений заворачивается в VPN, TCP идёт через выбранный сервер или напрямую по правилам, DNS — через прокси (для direct-доменов — напрямую), ответы кэшируются для маршрутизации по домену. IPv4 и IPv6. VPN живёт в отдельном процессе `:vpn` и не отключается при свайпе приложения из недавних; UI после закрытия открывается заново без серого экрана.
-- **Протоколы:** VLESS (TCP/TLS/WebSocket), Trojan (TLS/WebSocket), Shadowsocks (AEAD), SOCKS5, HTTP/HTTPS.
+- **Протоколы:** VLESS (TCP/TLS/WebSocket), VMess (AEAD, TCP/WebSocket), Trojan (TLS/WebSocket), Shadowsocks (AEAD), SOCKS5, HTTP/HTTPS.
 - **Импорт:** ссылки `vless://`, `trojan://`, `ss://`, `socks5://`, `http(s)://`, подписки, JSON с outbound-ами, ручной ввод адреса/порта/логина.
 - **UI:** тёмная тема, логотип, серверы, задержка, журнал, настройки, режимы подключения. Новогоднее оформление (снег, гирлянда, мягкие акценты) включено по умолчанию и отключается в настройках.
 - **Автообновление:** Android и Windows проверяют `update.json`, скачивают новую сборку, сверяют SHA256 и устанавливают её из приложения. В настройках есть кнопка «Проверить обновления».
@@ -23,7 +23,7 @@
 
 ## Чего пока нет
 
-- Reality, Vision/XTLS, VMess, Hysteria2, TUIC, gRPC, HTTP/2, HTTPUpgrade.
+- Reality, Vision/XTLS, Hysteria2, TUIC, gRPC, HTTP/2, HTTPUpgrade.
 - UDP через HTTP-прокси. QUIC/UDP-приложения могут отваливаться при нестабильном netstack.
 - Windows per-app split tunneling (WFP) и полный kill switch на Windows.
 - Маршрутизация по доменам на Android опирается на DNS-кэш: приложения с собственным DoH/DoT могут обойти правила.

@@ -215,7 +215,7 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
 
 ### P3 — протоколы
 
-- [ ] VMess.
+- [x] VMess AEAD: заголовок запроса/ответа, данные AES-128-GCM, TCP и UDP.
 - [ ] Reality, Vision/XTLS.
 - [ ] Hysteria2, TUIC (QUIC).
 - [ ] gRPC, HTTP/2, HTTPUpgrade.
