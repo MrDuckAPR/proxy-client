@@ -27,6 +27,9 @@ static LAST_STATUS: Mutex<Option<(String, String)>> = Mutex::new(None);
 static LAST_TRAFFIC: Mutex<Option<(u64, u64, Instant)>> = Mutex::new(None);
 /// После явного disconnect игнорируем старый connected/connecting-heartbeat из `:vpn`.
 static IGNORE_CONNECTED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+/// Когда UI попросил запустить VPN. Нужен, чтобы старый файл `disconnected`
+/// не перебивал «Подключаем…», пока сервис ещё не записал новый статус.
+static STARTED_AT_MS: Mutex<u64> = Mutex::new(0);
 
 /// Вызывается из Tauri setup в UI-процессе.
 pub fn set_app(app: AppHandle) {
@@ -59,6 +62,7 @@ pub fn start_vpn(server: &Server, settings: &Settings) -> Result<(), String> {
     let config = serde_json::to_string(&VpnConfig { server, settings })
         .map_err(|e| format!("конфиг VPN: {e}"))?;
     *IGNORE_CONNECTED_UNTIL.lock().unwrap() = None;
+    *STARTED_AT_MS.lock().unwrap() = now_ms();
     call_kotlin(|env, context, class| {
         let jconfig = env.new_string(&config).map_err(|e| e.to_string())?;
         env.call_static_method(
@@ -86,6 +90,7 @@ pub fn stop_vpn() {
     });
     // Следующий опрос увидит disconnected, но интерфейс не должен ждать.
     *IGNORE_CONNECTED_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_millis(2000));
+    *STARTED_AT_MS.lock().unwrap() = 0;
     if let Some(app) = APP.get() {
         let st = app.state::<AppState>();
         set_status(app, &st, "disconnected", "");
@@ -258,6 +263,18 @@ fn apply_status(raw: &str) {
         Ok(s) => s,
         Err(_) => return,
     };
+    let Some(app) = APP.get().cloned() else {
+        return;
+    };
+    let st = app.state::<AppState>();
+
+    // В режиме «Только порт» в UI-процессе работает локальный прокси.
+    // Файл статуса от `:vpn` не должен перебивать его состояние — иначе
+    // UI показывал «Отключено» при живом ядре и не давал переподключиться.
+    if st.data.lock().unwrap().settings.mode != vpn_core::Mode::Tun {
+        return;
+    }
+
     {
         let mut last = LAST_SAMPLE.lock().unwrap();
         let key = (sample.ts, sample.up, sample.down);
@@ -267,17 +284,26 @@ fn apply_status(raw: &str) {
         *last = Some(key);
     }
 
-    let Some(app) = APP.get().cloned() else {
-        return;
-    };
-    let st = app.state::<AppState>();
-
     let mut state = sample.state.as_str();
     let mut message = if state == "connected" && !sample.server.is_empty() {
         sample.server.clone()
     } else {
         sample.message.clone()
     };
+
+    // Пока сервис ещё стартует, в файле может лежать старый `disconnected`
+    // с timestamp до нашего запуска. Не показываем его поверх «Подключаем…».
+    if state == "disconnected" {
+        let started = *STARTED_AT_MS.lock().unwrap();
+        let starting = st.status.lock().unwrap().state == "connecting";
+        if starting
+            && started > 0
+            && sample.ts < started
+            && now_ms().saturating_sub(started) < 15_000
+        {
+            return;
+        }
+    }
 
     // Явный disconnect был только что отправлен. Старый connected/connecting
     // heartbeat из :vpn не должен вернуть UI в подключённое состояние.

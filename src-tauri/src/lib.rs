@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use state::*;
 use std::time::Duration;
-use update::{check_update, install_update};
+use update::{check_update, install_update, remember_update, take_update_changelog};
 #[cfg(not(mobile))]
 use tauri::{
     menu::{Menu, MenuItem},
@@ -536,7 +536,9 @@ let handle = app.handle().clone();
             get_logs,
             clear_logs,
             check_update,
-            install_update
+            install_update,
+            remember_update,
+            take_update_changelog
         ])
         .build(tauri::generate_context!())
         .expect("ошибка запуска приложения");

@@ -31,6 +31,7 @@ const ICON = {
   refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 4v7h-7'],
   close: ['M6 6l12 12', 'M18 6L6 18'],
   trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13'],
+  search: ['M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'M16.2 16.2L21 21'],
 };
 
 const S = {
@@ -38,6 +39,8 @@ const S = {
   status: { state: 'disconnected', message: '' },
   filter: 'all', sortPing: false, tab: 'servers', pending: false,
   connectedAt: 0, traffic: { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 },
+  apps: null, reconnecting: false, update: null, updateDismissed: false,
+  updateProgress: null, updating: false, lastChangelog: null,
 };
 
 // ───────── форматирование ─────────
@@ -58,7 +61,25 @@ function fmtTime(sec) {
 function toast(text, err = false) {
   const t = el('div', { class: 'toast' + (err ? ' err' : ''), role: err ? 'alert' : 'status' }, text);
   $('#toasts').append(t);
-  setTimeout(() => t.remove(), err ? 7000 : 3500);
+  setTimeout(() => {
+    t.classList.add('out');
+    setTimeout(() => t.remove(), 220);
+  }, err ? 7000 : 3500);
+}
+function openDialog(d) {
+  if (!d) return;
+  if (d.showModal && !d.open) d.showModal();
+  else if (!d.open) d.setAttribute('open', '');
+  // showModal() фокусирует первую кнопку и может промотать длинный диалог
+  // сразу к «Понятно». Возвращаем чтение с начала.
+  d.scrollTop = 0;
+  if (typeof d.focus === 'function') d.focus({ preventScroll: true });
+  requestAnimationFrame(() => { d.scrollTop = 0; });
+}
+function closeDialog(d) {
+  if (!d) return;
+  if (d.close && d.open) d.close();
+  else d.removeAttribute('open');
 }
 async function copy(text, ok = 'Скопировано') {
   try { await navigator.clipboard.writeText(text); toast(ok); }
@@ -89,15 +110,21 @@ function applyPlatform() {
       b.hidden = m === 'system';
       b.disabled = false;
       b.textContent = m === 'tun' ? 'VPN' : 'Только порт';
+      b.title = m === 'tun' ? 'TUN: весь трафик телефона через сервер' : 'Локальный прокси 127.0.0.1 — без перехвата трафика';
     } else if (S.platform === 'windows') {
       b.hidden = false;
       b.disabled = false;
       b.textContent = m === 'tun' ? 'Весь ПК' : m === 'system' ? 'Системный' : 'Только порт';
+      b.title = m === 'tun' ? 'TUN: весь трафик Windows через сервер (нужен администратор)'
+        : m === 'system' ? 'Системный прокси Windows' : 'Локальный прокси 127.0.0.1 — без перехвата трафика';
     } else {
       b.hidden = m !== 'proxy';
       b.disabled = false;
       b.textContent = 'Только порт';
     }
+  });
+  $$('.mode-card[data-platform="windows"]').forEach((c) => {
+    c.classList.toggle('other-platform', S.platform !== 'windows');
   });
 }
 
@@ -105,15 +132,15 @@ function applyPlatform() {
 function modeHint(mode) {
   if (mode === 'tun') {
     return S.platform === 'android'
-      ? 'Весь трафик телефона идёт через сервер. Android один раз попросит разрешение VPN.'
-      : 'Windows TUN/Wintun: весь трафик через сервер. Нужен запуск Vela от имени администратора; wintun.dll встроена в exe.';
+      ? 'VPN (TUN): весь трафик телефона идёт через сервер. Android один раз попросит разрешение.'
+      : 'Весь ПК (TUN): виртуальный адаптер забирает трафик Windows. Нужен запуск от имени администратора.';
   }
   if (mode === 'system') {
-    return 'Включает системный прокси Windows для текущего пользователя. Права администратора не нужны.';
+    return 'Системный прокси Windows: через Vela идут браузер и программы, которые учитывают настройку прокси.';
   }
   return S.platform === 'android'
-    ? 'Локальный прокси на 127.0.0.1. Подходит, если приложение умеет указывать прокси вручную.'
-    : 'Ничего не меняет в системе. Прокси доступен на 127.0.0.1, порт указан в настройках.';
+    ? 'Только порт: локальный прокси 127.0.0.1. Трафик сам не перехватывается — укажите прокси в приложении.'
+    : 'Только порт: локальный прокси 127.0.0.1. Ничего не меняем в системе — прокси нужно указать вручную.';
 }
 
 function renderHero() {
@@ -228,6 +255,7 @@ function renderServers() {
   $('#count').textContent = S.servers.length ? String(S.servers.length) : '';
   $('#sort').hidden = $('#ping').hidden = !S.servers.length;
   renderSubInfo();
+  let rowIndex = 0;
   for (const s of vis) {
     const ping = el('span', { class: 'ping ' + pingClass(s.ping), 'data-ping': s.id }, pingText(s));
     const del = el('button', { class: 'del', title: 'Удалить сервер', 'aria-label': 'Удалить ' + s.name }, svg(ICON.trash));
@@ -243,6 +271,7 @@ function renderServers() {
     };
     row.addEventListener('click', choose);
     row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
+    row.style.animationDelay = Math.min(rowIndex++, 12) * 18 + 'ms';
     list.append(row);
   }
 }
@@ -271,7 +300,7 @@ const SETTINGS_SCHEMA = [
   ] },
   { title: 'Android per-app', items: [
     { k: 'split_mode', t: 'select', label: 'Раздельное туннелирование', opts: [['off', 'Выключено'], ['allow', 'Только выбранные приложения'], ['disallow', 'Все кроме выбранных']], hint: 'Android addAllowedApplication / addDisallowedApplication. Vela всегда вне VPN.', androidOnly: true },
-    { k: 'split_apps', t: 'apps', label: 'Приложения', hint: 'Выберите пакеты. Применить после «Переподключить».', androidOnly: true },
+    { k: 'split_apps', t: 'apps', label: 'Приложения', hint: 'Отметьте приложения. Изменения вступят после переподключения.', androidOnly: true },
   ] },
   { title: 'Оформление', items: [
     { k: 'festive', t: 'switch', label: 'Новогоднее оформление', hint: 'Снег, гирлянда и мягкие праздничные акценты. На VPN не влияет.' },
@@ -313,11 +342,12 @@ function buildSettings() {
         ctl = el('textarea', { id, rows: 3, spellcheck: 'false' }, (v || []).join('\n'));
         ctl.addEventListener('change', (e) => setSetting(it.k, e.target.value.split('\n').map((x) => x.trim()).filter(Boolean)));
       } else if (it.t === 'apps') {
-        ctl = el('div', { class: 'app-list', id });
+        ctl = el('div', { class: 'app-picker', id });
         renderAppPicker(ctl, it.k, v || []);
       }
       const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps';
-      grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') },
+      const wide = stack || it.t === 'number' || it.t === 'select';
+      grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') + (wide ? ' wide' : '') },
         el('label', { for: id }, it.label), stack ? null : ctl, it.hint ? el('p', { class: 'hint', id: it.t === 'button' ? 'update-status' : null }, it.hint) : null, stack ? ctl : null));
     }
     root.append(grp);
@@ -327,28 +357,147 @@ function buildSettings() {
 
 function renderAppPicker(root, key, selected) {
   const selectedSet = new Set((S.settings[key] || selected || []).map((x) => String(x)));
-  root.replaceChildren(el('p', { class: 'hint' }, 'Загружаю список приложений…'));
-  invoke('installed_apps').then((apps) => {
-    root.replaceChildren();
-    if (!apps.length) { root.append(el('p', { class: 'hint' }, 'Нет приложений или нет доступа к списку.')); return; }
-    for (const app of apps) {
-      const input = el('input', { type: 'checkbox', checked: selectedSet.has(app.package) });
-      input.addEventListener('change', () => {
-        if (input.checked) selectedSet.add(app.package); else selectedSet.delete(app.package);
-        setSetting(key, [...selectedSet].sort());
-      });
-      root.append(el('label', { class: 'app-row' }, input, el('span', {}, app.name), el('code', { class: 'mono muted' }, app.package)));
+  let query = '';
+  let onlySelected = false;
+  let apps = [];
+  let saveTimerApps = null;
+
+  const search = el('input', { type: 'search', placeholder: 'Поиск: название или пакет', 'aria-label': 'Поиск приложений' });
+  const filters = el('div', { class: 'app-filter', role: 'group', 'aria-label': 'Фильтр приложений' });
+  const allBtn = el('button', { type: 'button', 'aria-pressed': 'true' }, 'Все');
+  const selBtn = el('button', { type: 'button', 'aria-pressed': 'false' }, 'Выбранные');
+  filters.append(allBtn, selBtn);
+
+  const count = el('span', { class: 'app-count' }, '');
+  const selectVisible = el('button', { type: 'button', class: 'link' }, 'Выбрать найденные');
+  const clearAll = el('button', { type: 'button', class: 'link danger' }, 'Снять все');
+  const rows = el('div', { class: 'app-rows', role: 'group', 'aria-label': 'Приложения' });
+
+  root.replaceChildren(
+    el('div', { class: 'app-tools' },
+      el('label', { class: 'app-search' }, svg(ICON.search), search),
+      filters),
+    el('div', { class: 'app-meta' }, count, el('div', { class: 'app-links' }, selectVisible, clearAll)),
+  );
+  root.append(rows);
+  rows.append(el('p', { class: 'hint' }, 'Загружаю список приложений…'));
+  refreshCount(0);
+
+  function persist() {
+    clearTimeout(saveTimerApps);
+    saveTimerApps = setTimeout(() => setSetting(key, [...selectedSet].sort()), 180);
+  }
+
+  function refreshCount(visibleCount) {
+    const n = selectedSet.size;
+    count.textContent = `${n ? 'Выбрано: ' + n : 'Ничего не выбрано'}${query ? ` · найдено: ${visibleCount}` : ''}`;
+    selectVisible.disabled = visibleCount === 0;
+    clearAll.disabled = n === 0;
+  }
+
+  function applyFilter() {
+    allBtn.setAttribute('aria-pressed', String(!onlySelected));
+    selBtn.setAttribute('aria-pressed', String(onlySelected));
+  }
+
+  function renderRows() {
+    const q = query.trim().toLowerCase();
+    const vis = apps.filter((app) => {
+      if (onlySelected && !selectedSet.has(app.package)) return false;
+      if (!q) return true;
+      return app.name.toLowerCase().includes(q) || app.package.toLowerCase().includes(q);
+    });
+    rows.replaceChildren();
+    if (!vis.length) {
+      rows.append(el('p', { class: 'hint app-empty' },
+        onlySelected ? 'Пока ничего не выбрано. Переключитесь на «Все» и отметьте приложения.'
+          : 'Ничего не найдено. Попробуйте другое название или часть пакета.'));
+    } else {
+      for (const app of vis) {
+        const input = el('input', { type: 'checkbox', checked: selectedSet.has(app.package), 'aria-label': app.name });
+        input.addEventListener('change', () => {
+          if (input.checked) selectedSet.add(app.package); else selectedSet.delete(app.package);
+          refreshCount(vis.length);
+          persist();
+          if (onlySelected && !input.checked) renderRows();
+        });
+        rows.append(el('label', { class: 'app-row' }, input,
+          el('span', { class: 'app-name' }, app.name),
+          el('code', { class: 'mono muted' }, app.package)));
+      }
     }
-  }).catch((e) => { root.replaceChildren(el('p', { class: 'hint' }, 'Не удалось получить список: ' + msg(e))); });
+    refreshCount(vis.length);
+  }
+
+  search.addEventListener('input', () => {
+    query = search.value;
+    renderRows();
+  });
+  allBtn.addEventListener('click', () => { onlySelected = false; applyFilter(); renderRows(); });
+  selBtn.addEventListener('click', () => { onlySelected = true; applyFilter(); renderRows(); });
+  selectVisible.addEventListener('click', () => {
+    const q = query.trim().toLowerCase();
+    for (const app of apps) {
+      if (onlySelected && !selectedSet.has(app.package)) continue;
+      if (q && !(app.name.toLowerCase().includes(q) || app.package.toLowerCase().includes(q))) continue;
+      selectedSet.add(app.package);
+    }
+    persist();
+    renderRows();
+  });
+  clearAll.addEventListener('click', () => {
+    selectedSet.clear();
+    persist();
+    renderRows();
+  });
+
+  (S.apps ? Promise.resolve(S.apps) : invoke('installed_apps')).then((list) => {
+    apps = Array.isArray(list) ? list : [];
+    S.apps = apps;
+    if (!apps.length) {
+      rows.replaceChildren(el('p', { class: 'hint' }, 'Список приложений пуст или недоступен. Раздельное туннелирование работает только на Android.'));
+      refreshCount(0);
+      return;
+    }
+    applyFilter();
+    renderRows();
+  }).catch((e) => {
+    rows.replaceChildren(el('p', { class: 'hint' }, 'Не удалось получить список: ' + msg(e)));
+    refreshCount(0);
+  });
+}
+
+async function reconnect() {
+  if (S.reconnecting) return;
+  S.reconnecting = true;
+  S.pending = false;
+  renderHero();
+  try {
+    await invoke('disconnect');
+    await invoke('connect');
+  } catch (e) {
+    toast(msg(e), true);
+  } finally {
+    S.reconnecting = false;
+    renderHero();
+  }
 }
 
 async function setSetting(key, value) {
+  const prev = S.settings[key];
   S.settings[key] = value;
   if (key === 'festive') applyFestive();
   try {
     await invoke('set_settings', { settings: S.settings });
     const quiet = key === 'autostart' || key === 'connect_on_start' || key === 'festive';
-    if (S.status.state === 'connected' && !quiet) S.pending = true;
+    if (key === 'mode' && prev !== value && S.status.state === 'connected') {
+      // Смена режима во время работы применяется сразу, без поиска кнопки
+      // «Переподключить». Это же чинит застревание после «Только порт».
+      toast('Переключаю режим…');
+      await reconnect();
+    } else if (!quiet && (S.status.state === 'connected' || S.status.state === 'connecting')) {
+      S.pending = true;
+    }
     const s = $('#saved');
     if (s) { s.classList.add('on'); clearTimeout(saveTimer); saveTimer = setTimeout(() => s.classList.remove('on'), 1500); }
     renderHero();
@@ -400,34 +549,113 @@ async function pasteFromClipboard() {
 
 $('#power').addEventListener('click', async () => {
   const st = S.status.state;
-  if (st === 'connecting') return;
   S.pending = false;
   try {
+    // «Подключаем…» можно отменить: раньше кнопка молча игнорировала клик,
+    // из-за чего интерфейс казался зависшим.
+    if (st === 'connecting') {
+      await invoke('disconnect');
+      toast('Подключение отменено');
+      return;
+    }
     if (st === 'connected') await invoke('disconnect');
     else await invoke('connect');
   } catch (e) { toast(msg(e), true); }
 });
-$('#apply').addEventListener('click', async () => {
-  S.pending = false;
-  try { await invoke('disconnect'); await invoke('connect'); } catch (e) { toast(msg(e), true); }
-});
-$$('#mode button').forEach((b) => b.addEventListener('click', () => setSetting('mode', b.dataset.mode)));
+$('#apply').addEventListener('click', reconnect);
+$$('#mode button').forEach((b) => b.addEventListener('click', async () => {
+  const m = b.dataset.mode;
+  if (m === S.settings.mode || S.reconnecting) return;
+  await setSetting('mode', m);
+}));
 $('#error-copy').addEventListener('click', () => copy(S.status.message, 'Ошибка скопирована'));
 $('#add').addEventListener('click', () => addFromText($('#paste').value));
 $('#paste').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) addFromText($('#paste').value); });
 $('#paste-clip').addEventListener('click', pasteFromClipboard);
-$('#qr').addEventListener('click', () => $('#qr-file').click());
-$('#qr-file').addEventListener('change', async (e) => {
-  const file = e.target.files && e.target.files[0];
+// ───── QR-код: понятный сценарий вместо «магической» кнопки ─────
+const qrDlg = $('#qr-dlg');
+function friendlyQrError(e) {
+  const raw = msg(e);
+  if (/QR-код не найден/i.test(raw)) {
+    return 'QR-код не найден на изображении. Сделайте скриншот, где код целиком, ровно и не размыт.';
+  }
+  if (/Изображение/i.test(raw)) {
+    return 'Не удалось открыть файл как изображение. Подойдут PNG, JPG или WebP.';
+  }
+  return 'Не удалось добавить из QR: ' + raw;
+}
+async function processQrFile(file) {
   if (!file) return;
+  const pick = $('#qr-pick');
+  const drop = $('#qr-drop');
+  const err = $('#qr-error');
+  err.hidden = true;
+  if (file.size > 12 * 1024 * 1024) {
+    err.textContent = 'Файл больше 12 МБ. Выберите скриншот QR-кода поменьше.';
+    err.hidden = false;
+    return;
+  }
+  if (!/^image\//.test(file.type) && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) {
+    err.textContent = 'Это не изображение. Нужен скриншот или фото QR-кода (PNG, JPG, WebP).';
+    err.hidden = false;
+    return;
+  }
+  const oldText = pick.textContent;
+  pick.disabled = true;
+  pick.textContent = 'Распознаю…';
+  drop.classList.add('busy');
   try {
     const buf = await file.arrayBuffer();
     const r = await invoke('import_qr_image', { data: Array.from(new Uint8Array(buf)) });
+    closeDialog(qrDlg);
     toast(r.message + (r.errors.length ? `. Пропущено: ${r.errors.length}` : ''));
     await refresh();
-  } catch (err) { toast(msg(err), true); }
-  e.target.value = '';
+  } catch (e) {
+    err.textContent = friendlyQrError(e);
+    err.hidden = false;
+  } finally {
+    pick.disabled = false;
+    pick.textContent = oldText;
+    drop.classList.remove('busy');
+  }
+}
+$('#qr').addEventListener('click', () => {
+  $('#qr-error').hidden = true;
+  openDialog(qrDlg);
 });
+$('#qr-cancel').addEventListener('click', () => closeDialog(qrDlg));
+$('#qr-pick').addEventListener('click', () => $('#qr-file').click());
+$('#qr-drop').addEventListener('click', () => $('#qr-file').click());
+$('#qr-file').addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  processQrFile(file);
+});
+const qrDrop = $('#qr-drop');
+['dragenter', 'dragover'].forEach((ev) => qrDrop.addEventListener(ev, (e) => {
+  e.preventDefault();
+  qrDrop.classList.add('over');
+}));
+['dragleave', 'drop'].forEach((ev) => qrDrop.addEventListener(ev, (e) => {
+  e.preventDefault();
+  qrDrop.classList.remove('over');
+}));
+qrDrop.addEventListener('drop', (e) => {
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  processQrFile(file);
+});
+// Файл, брошенный мимо зоны QR, не должен уводить WebView на этот файл.
+const hasFiles = (e) => !!(e.dataTransfer && [...e.dataTransfer.types].includes('Files'));
+window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
+
+// ───── справка по режимам ─────
+const modeDlg = $('#mode-dlg');
+$('#mode-help').addEventListener('click', () => openDialog(modeDlg));
+$('#mode-close').addEventListener('click', () => closeDialog(modeDlg));
+[modeDlg, qrDlg].forEach((d) => d.addEventListener('click', (e) => {
+  if (e.target === d) closeDialog(d);
+}));
 
 // ───── ручной ввод: адрес, порт, логин, пароль ─────
 const dlg = $('#manual-dlg');
@@ -523,6 +751,7 @@ listen('changed', refresh);
     buildSettings();
     for (const l of await invoke('get_logs')) addLogLine(l, false);
     setTab('servers');
+    await showPendingChangelog();
     setTimeout(() => checkUpdate(false), 1200);
     $('#log').scrollTop = $('#log').scrollHeight;
   } catch (e) {
@@ -532,14 +761,22 @@ listen('changed', refresh);
 
 
 // ───────────────────────── автообновление ─────────────────────────
-S.update = null;
-S.updateDismissed = false;
-S.updateProgress = null;
-S.updating = false;
+function changelogLines(u) {
+  const src = u && Array.isArray(u.changelog) && u.changelog.length
+    ? u.changelog
+    : String((u && u.notes) || '').split('\n');
+  return src
+    .map((line) => String(line).replace(/^[\s\-•*·]+/, '').trim())
+    .filter(Boolean)
+    .slice(0, 60);
+}
 
 const updateBox = el('div', { id: 'update', class: 'update', hidden: true },
   el('div', { class: 'update-text' },
-    el('b', { id: 'update-title' }, 'Доступно обновление'),
+    el('div', { class: 'update-head' },
+      el('span', { id: 'update-badge', class: 'badge' }, 'Обновление'),
+      el('b', { id: 'update-title' }, 'Доступно обновление'),
+    ),
     el('span', { id: 'update-notes', class: 'muted small' }, ''),
   ),
   el('div', { class: 'update-actions' },
@@ -553,15 +790,21 @@ $('.topbar').after(updateBox);
 function renderUpdate() {
   const box = $('#update');
   if (!box) return;
-  if (!S.update || S.updateDismissed) { box.hidden = true; return; }
-  box.hidden = false;
   const u = S.update;
+  const mandatory = !!(u && u.mandatory);
+  if (!u || (S.updateDismissed && !mandatory)) { box.hidden = true; return; }
+  box.hidden = false;
+  box.classList.toggle('mandatory', mandatory);
   const p = S.updateProgress;
   const pct = p && p.total ? Math.min(100, Math.round((p.downloaded / p.total) * 100)) : 0;
+  const badge = $('#update-badge');
   const title = $('#update-title');
   const notes = $('#update-notes');
   const btn = $('#update-install');
+  const later = $('#update-later');
   const bar = $('.update-bar', box);
+  badge.textContent = mandatory ? 'Обязательное' : 'Необязательное';
+  later.hidden = mandatory;
   if (S.updating) {
     title.textContent = pct ? `Скачиваю обновление… ${pct}%` : 'Скачиваю обновление…';
     notes.textContent = p && p.downloaded
@@ -571,16 +814,22 @@ function renderUpdate() {
     btn.disabled = true;
     bar.hidden = false;
     $('#update-fill').style.width = pct + '%';
-  } else {
-    title.textContent = 'Доступно обновление' + (u.version ? ' ' + u.version : '');
-    notes.textContent = u.notes || 'Новая сборка Vela. Установка займёт пару секунд.';
-    btn.textContent = 'Обновить';
-    btn.disabled = false;
-    bar.hidden = true;
+    return;
   }
+  title.textContent = (mandatory ? 'Обязательное обновление' : 'Доступно обновление')
+    + (u.version ? ' ' + u.version : '');
+  const lines = changelogLines(u);
+  notes.textContent = lines.length
+    ? lines.slice(0, 3).map((l) => '• ' + l).join('\n')
+      + (lines.length > 3 ? `\n… ещё ${lines.length - 3}` : '')
+    : (u.notes || 'Новая сборка Vela. Установка займёт несколько секунд.');
+  btn.textContent = mandatory ? 'Обновить сейчас' : 'Обновить';
+  btn.disabled = false;
+  bar.hidden = true;
 }
 
 $('#update-later').addEventListener('click', () => {
+  if (S.update && S.update.mandatory) return;
   S.updateDismissed = true;
   renderUpdate();
 });
@@ -599,7 +848,16 @@ $('#update-install').addEventListener('click', async () => {
   S.updateProgress = null;
   renderUpdate();
   try {
+    // Changelog сохраняем до перезапуска: после установки покажем его один раз.
+    try { await invoke('remember_update', { info: u }); } catch (_) {}
     await invoke('install_update', { url, sha256: sha256 || '' });
+    if (android) {
+      // Системный установщик мог быть отменён. Возвращаем баннер в рабочее
+      // состояние, чтобы после возврата в Vela можно было попробовать снова.
+      S.updating = false;
+      S.updateProgress = null;
+      renderUpdate();
+    }
     toast(android ? 'Открываю установщик…' : 'Обновление скачано, перезапускаю Vela…');
   } catch (e) {
     S.updating = false;
@@ -635,8 +893,9 @@ async function checkUpdate(manual = false) {
       S.updateDismissed = false;
       renderUpdate();
       const v = u.version ? ' ' + u.version : '';
-      if (status) status.textContent = `Доступно обновление${v}.`;
-      if (manual) toast(`Доступно обновление${v}`);
+      const text = (u.mandatory ? 'Обязательное обновление' : 'Доступно обновление') + v;
+      if (status) status.textContent = text + '.';
+      if (manual) toast(text);
     } else {
       if (status) status.textContent = 'Установлена последняя версия.';
       if (manual) toast('У вас последняя версия');
@@ -650,3 +909,29 @@ async function checkUpdate(manual = false) {
     if (btn) { btn.disabled = false; btn.textContent = 'Проверить обновления'; }
   }
 }
+
+// ───── changelog после обновления ─────
+function fillChangelog(info) {
+  $('#changelog-title').textContent = info.version ? `Vela ${info.version} установлена` : 'Vela обновлена';
+  $('#changelog-sub').textContent = 'Что изменилось в этой сборке:';
+  const list = $('#changelog-list');
+  list.replaceChildren();
+  const lines = changelogLines(info);
+  for (const line of (lines.length ? lines : ['Улучшения стабильности и интерфейса.'])) {
+    list.append(el('li', {}, line));
+  }
+}
+
+async function showPendingChangelog() {
+  try {
+    const info = await invoke('take_update_changelog');
+    if (!info) return;
+    fillChangelog(info);
+    openDialog($('#changelog-dlg'));
+  } catch (_) {}
+}
+
+$('#changelog-ok').addEventListener('click', () => closeDialog($('#changelog-dlg')));
+$('#changelog-dlg').addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) closeDialog(e.currentTarget);
+});

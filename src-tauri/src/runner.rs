@@ -12,10 +12,6 @@ use vpn_core::{Mode, Server, Settings};
 
 pub async fn connect(app: &AppHandle) -> Result<(), String> {
     let st = app.state::<AppState>();
-    let mut run = st.run.lock().await;
-    if run.is_some() || st.status.lock().unwrap().state == "connected" {
-        return Ok(());
-    }
 
     let (server, settings) = {
         let d = st.data.lock().unwrap();
@@ -25,7 +21,7 @@ pub async fn connect(app: &AppHandle) -> Result<(), String> {
             .and_then(|id| d.servers.iter().find(|s| s.id == id).cloned());
         (sel.or_else(|| d.servers.first().cloned()), d.settings.clone())
     };
-        let mut server = server.ok_or("Сначала добавьте сервер")?;
+    let mut server = server.ok_or("Сначала добавьте сервер")?;
 
     // P2 health-check: TCP ping всех серверов и выбор лучшего для этого подключения.
     if settings.auto_select_best {
@@ -42,6 +38,52 @@ pub async fn connect(app: &AppHandle) -> Result<(), String> {
                 .map(|(s, _)| s)
             {
                 server = best;
+            }
+        }
+    }
+
+    let mut run = st.run.lock().await;
+    let current_state = st.status.lock().unwrap().state;
+
+    // Движок уже запущен. Это защита от рассинхрона статуса (например, после
+    // переключения режима): не поднимаем второй listener, а честно показываем
+    // «Подключено». Если режим изменился — ниже остановим старый движок.
+    if let Some(existing) = run.as_ref() {
+        if existing.mode == settings.mode {
+            if current_state != "connected" {
+                push_log(app, &st, "— статус синхронизирован с работающим ядром");
+                set_status(app, &st, "connected", server.name.clone());
+            }
+            return Ok(());
+        }
+    }
+
+    let mut stopped_old = false;
+    if let Some(old) = run.take() {
+        st.generation.fetch_add(1, SeqCst);
+        let system_proxy = old.system_proxy;
+        match old.engine {
+            RunningEngine::Proxy(engine) => engine.stop().await,
+            RunningEngine::Tun(tun) => tun.stop().await,
+        }
+        if let Some(backup) = system_proxy {
+            sys::restore_system_proxy(backup);
+            sys::remove_proxy_marker(&st.dir);
+        }
+        stopped_old = true;
+        push_log(app, &st, "— прошлое ядро остановлено перед сменой режима");
+    }
+
+    if !stopped_old {
+        // Android TUN живёт в отдельном процессе `:vpn` и не имеет Running
+        // в UI-процессе. Статус connected + режим TUN — это и есть живой VPN.
+        #[cfg(target_os = "android")]
+        {
+            if settings.mode == Mode::Tun && current_state == "connected" {
+                return Ok(());
+            }
+            if settings.mode != Mode::Tun && current_state == "connected" {
+                crate::android::stop_vpn();
             }
         }
     }

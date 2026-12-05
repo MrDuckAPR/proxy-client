@@ -49,7 +49,6 @@ pub struct Running {
     pub engine: RunningEngine,
     /// Режим «Системный»: сохранённое состояние прокси для восстановления.
     pub system_proxy: Option<crate::sys::ProxyBackup>,
-    #[allow(dead_code)]
     pub mode: Mode,
 }
 
