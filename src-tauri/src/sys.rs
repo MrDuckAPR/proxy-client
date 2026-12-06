@@ -198,6 +198,28 @@ pub fn acquire_single_instance(dir: &Path) -> Result<File, String> {
     Ok(f)
 }
 
+/// Флаг «покажи окно» для уже запущенной копии. Второй процесс не может
+/// управлять чужим окном напрямую, поэтому оставляет файл, а первый процесс
+/// замечает его и вызывает `show_main`.
+#[cfg(not(target_os = "android"))]
+const SHOW_WINDOW_FILE: &str = "show-window";
+
+#[cfg(not(target_os = "android"))]
+pub fn request_show_window(dir: &Path) {
+    let _ = std::fs::write(dir.join(SHOW_WINDOW_FILE), b"1");
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn take_show_window_request(dir: &Path) -> bool {
+    let path = dir.join(SHOW_WINDOW_FILE);
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+        true
+    } else {
+        false
+    }
+}
+
 /// Автозапуск при входе в Windows (без прав администратора).
 #[cfg(windows)]
 pub fn set_autostart(enable: bool) -> Result<(), String> {
@@ -238,5 +260,21 @@ mod tests {
         assert_eq!(parse_reg_value(out, "ProxyEnable").as_deref(), Some("0x1"));
         assert_eq!(parse_reg_value(out, "ProxyServer").as_deref(), Some("127.0.0.1:2080"));
         assert!(parse_reg_value(out, "Missing").is_none());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn show_window_request_is_one_shot() {
+        let dir = std::env::temp_dir().join(format!(
+            "vela-show-window-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!take_show_window_request(&dir));
+        request_show_window(&dir);
+        assert!(take_show_window_request(&dir));
+        assert!(!take_show_window_request(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

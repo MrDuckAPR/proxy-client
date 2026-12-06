@@ -459,7 +459,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = state::data_dir(app.handle())?;
             std::fs::create_dir_all(&dir)?;
             // Android сам держит один процесс; блокировка файла мешала бы
             // открыть Activity заново, пока VPN-сервис живёт в фоне.
@@ -468,12 +468,17 @@ pub fn run() {
                 let instance_lock = match sys::acquire_single_instance(&dir) {
                     Ok(f) => f,
                     Err(_) => {
-                        // Вторая копия не нужна: тихо выходим, не трогая данные первой.
+                        // Второй процесс не может показать чужое окно. Просим
+                        // уже запущенную копию сделать это и выходим.
+                        sys::request_show_window(&dir);
                         app.handle().exit(0);
                         return Ok(());
                     }
                 };
                 app.manage(instance_lock);
+                // Флаг от уже завершившейся копии не должен показывать окно
+                // при автозапуске с --minimized.
+                let _ = sys::take_show_window_request(&dir);
             }
             // Если прошлый запуск завершился аварийно, вернём прокси,
             // который был до Vela. Чужой прокси не трогаем.
@@ -510,6 +515,22 @@ let handle = app.handle().clone();
                     update_all_subscriptions(&handle).await;
                 }
             });
+
+            // Второй запуск (например, ярлык при скрытом в трее окне) просит
+            // показать окно через файл-флаг: окно принадлежит этому процессу.
+            #[cfg(not(mobile))]
+            {
+                let handle = app.handle().clone();
+                let show_dir = app.state::<AppState>().dir.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(700)).await;
+                        if sys::take_show_window_request(&show_dir) {
+                            show_main(&handle);
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .on_window_event(|w, ev| {

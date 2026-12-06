@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
 const UPDATE_URL: &str =
@@ -169,10 +169,7 @@ fn target_build_time(info: &UpdateInfo) -> u64 {
 }
 
 fn changelog_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Каталог данных: {e}"))?;
+    let dir = crate::state::data_dir(app).map_err(|e| format!("Каталог данных: {e}"))?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Каталог данных: {e}"))?;
     Ok(dir.join(CHANGELOG_FILE))
 }

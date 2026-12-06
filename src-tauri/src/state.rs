@@ -4,8 +4,20 @@ use std::{
     path::PathBuf,
     sync::{atomic::AtomicU64, Mutex},
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use vpn_core::{Mode, Server, Settings};
+
+/// Каталог данных приложения. `VELA_DATA_DIR` нужен для изолированных
+/// e2e-тестов: на Windows Tauri берёт AppData из системы, а не из `%APPDATA%`,
+/// поэтому подменить его переменной окружения иначе нельзя.
+pub fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("VELA_DATA_DIR") {
+        if !dir.is_empty() {
+            return Ok(PathBuf::from(dir));
+        }
+    }
+    app.path().app_data_dir()
+}
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Subscription {

@@ -67,14 +67,29 @@ function toast(text, err = false) {
   }, err ? 7000 : 3500);
 }
 function openDialog(d) {
-  if (!d) return;
-  if (d.showModal && !d.open) d.showModal();
-  else if (!d.open) d.setAttribute('open', '');
+  if (!d) return false;
+  if (!d.open) {
+    if (d.showModal) {
+      try {
+        d.showModal();
+      } catch (e) {
+        // showModal() может отказать, если документ ещё не готов или окно
+        // скрыто. Немодальный open всё равно покажет содержимое.
+        console.error('showModal failed:', e);
+        d.setAttribute('open', '');
+      }
+    } else {
+      d.setAttribute('open', '');
+    }
+  }
   // showModal() фокусирует первую кнопку и может промотать длинный диалог
   // сразу к «Понятно». Возвращаем чтение с начала.
   d.scrollTop = 0;
-  if (typeof d.focus === 'function') d.focus({ preventScroll: true });
+  if (typeof d.focus === 'function') {
+    try { d.focus({ preventScroll: true }); } catch (_) {}
+  }
   requestAnimationFrame(() => { d.scrollTop = 0; });
+  return !!d.open;
 }
 function closeDialog(d) {
   if (!d) return;
@@ -926,12 +941,24 @@ function fillChangelog(info) {
 }
 
 async function showPendingChangelog() {
+  let info;
   try {
-    const info = await invoke('take_update_changelog');
-    if (!info) return;
+    info = await invoke('take_update_changelog');
+  } catch (e) {
+    console.error('take_update_changelog failed:', e);
+    toast('Не удалось прочитать список изменений: ' + msg(e), true);
+    return;
+  }
+  if (!info) return;
+  try {
     fillChangelog(info);
-    openDialog($('#changelog-dlg'));
-  } catch (_) {}
+    if (!openDialog($('#changelog-dlg'))) {
+      throw new Error('диалог не открылся');
+    }
+  } catch (e) {
+    console.error('changelog dialog failed:', e);
+    toast('Не удалось показать список изменений: ' + msg(e), true);
+  }
 }
 
 $('#changelog-ok').addEventListener('click', () => closeDialog($('#changelog-dlg')));
