@@ -34,6 +34,20 @@ pub async fn open(server: &Server, host: &str, port: u16, settings: &Settings) -
     if super::routing::should_direct(host, settings) {
         return direct(host, port).await;
     }
+    open_force(server, host, port, settings).await
+}
+
+/// Открыть соединение строго через прокси, без повторной проверки direct-правил.
+///
+/// Нужен TUN-пути: решение direct/proxy там уже принято с учётом kill switch
+/// и всех доменов одного IP. Повторный `should_direct` внутри `open` мог
+/// отменить это решение и увести трафик напрямую.
+pub async fn open_force(
+    server: &Server,
+    host: &str,
+    port: u16,
+    _settings: &Settings,
+) -> Result<BoxStream, String> {
     match server.protocol.as_str() {
         "vless" => vless::connect(server, host, port).await,
         "trojan" => trojan::connect(server, host, port).await,
@@ -188,4 +202,44 @@ async fn http_upstream(server: &Server, host: &str, port: u16) -> Result<BoxStre
         return Err(format!("HTTP-прокси ответил: {status}"));
     }
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn socks_server(port: u16) -> Server {
+        Server {
+            id: "test".into(),
+            name: "test".into(),
+            protocol: "socks".into(),
+            address: "127.0.0.1".into(),
+            port,
+            outbound: serde_json::json!({"type": "socks"}),
+            subscription: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn open_force_ignores_direct_rules() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let target = listener.local_addr().unwrap().port();
+        let settings = Settings::default();
+
+        // loopback входит в bypass_lan, поэтому обычный open уходит напрямую.
+        let stream = open(&socks_server(1), "127.0.0.1", target, &settings)
+            .await
+            .expect("обычный open должен подключиться напрямую");
+        drop(stream);
+
+        // open_force обязан идти через прокси: порт 1 закрыт, ошибка доказывает,
+        // что direct-правило больше не может подменить решение TUN.
+        let err = match open_force(&socks_server(1), "127.0.0.1", target, &settings).await {
+            Ok(_) => panic!("open_force не должен уходить напрямую"),
+            Err(e) => e,
+        };
+        assert!(err.contains("127.0.0.1:1"), "неожиданная ошибка: {err}");
+    }
 }

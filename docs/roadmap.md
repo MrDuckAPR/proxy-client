@@ -9,13 +9,13 @@
 | Слой | Состояние |
 |---|---|
 | Ядро | Rust, без sing-box/Xray/Go/libbox |
-| Протоколы | VLESS (TCP/TLS/WS), Trojan (TLS/WS), Shadowsocks AEAD, SOCKS5, HTTP/HTTPS |
+| Протоколы | VLESS (TCP/TLS/WS), VMess AEAD (TCP/WS/TLS + UDP), Trojan (TLS/WS), Shadowsocks AEAD, SOCKS5, HTTP/HTTPS |
 | TUN | Android `VpnService` + отдельный процесс `:vpn`; Windows Wintun |
-| UDP | DNS и upstream SOCKS5 UDP ASSOCIATE; UDP для VLESS/Trojan/SS отсутствует |
+| UDP | DNS, SOCKS5 UDP ASSOCIATE, Shadowsocks, Trojan, VLESS и VMess; HTTP-прокси не поддерживает UDP |
 | Маршруты | Домены: suffix/full/keyword/regexp, bypass LAN/RU, `proxy_domains` |
-| DNS | Встроенный кэш; DoH/DoT и защита от утечек не реализованы |
+| DNS | Встроенный кэш, DoT/DoH без отката в открытый DNS; split DNS не реализован |
 | Split tunneling | Android per-app; Windows per-app отсутствует |
-| Kill switch | Настройка есть, полного принуждения нет |
+| Kill switch | TUN не откатывается в direct; полный Windows kill switch через WFP ещё не реализован |
 | Подписки | Ссылки, base64, простой JSON; нет Clash YAML, групп и цепочек |
 | Обновления | `mandatory`/`min_version`/`changelog`; Windows auto-update проверен end-to-end |
 | UI | Мобильная вёрстка 320–412 px, QR, app picker, анимации |
@@ -27,6 +27,7 @@
 - [x] Trojan UDP и VLESS UDP (код и мок-тесты; на реальных серверах и устройствах ещё не проверено).
 - [x] VMess AEAD: заголовок, AES-128-GCM, TCP и UDP (код и тесты KDF/заголовка/чанков).
 - [x] DNS DoT/DoH с запретом fallback в открытый DNS; выбор режима в настройках.
+- [x] Kill switch в TUN: решение direct/proxy фиксируется до открытия соединения, `open_force` исключает повторный direct для TCP и DNS.
 - [ ] Остальные пункты плана.
 
 ## 2. Границы цикла

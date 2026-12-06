@@ -808,7 +808,7 @@ where D: AsyncRead + AsyncWrite + Unpin + Send + 'static
                 } else {
                     match timeout(
                         Duration::from_secs(20),
-                        outbound::open(&server, &host, remote.port(), &settings),
+                        outbound::open_force(&server, &host, remote.port(), &settings),
                     )
                     .await
                     {
@@ -991,7 +991,7 @@ async fn dns_tcp(server: &Server, settings: &Settings, query: &[u8]) -> Result<V
     let mut last = "DNS: нет доступных серверов".to_string();
     // IPv4 + IPv6 DNS, включая IPv6-only сети.
     for dns in DNS_SERVERS {
-        let mut stream = match outbound::open(server, dns, 53, settings).await {
+        let mut stream = match outbound::open_force(server, dns, 53, settings).await {
             Ok(s) => s,
             Err(e) => { last = e; continue; }
         };
@@ -1024,7 +1024,7 @@ async fn dns_dot(server: &Server, settings: &Settings, query: &[u8]) -> Result<V
     }
     let raw = settings.dns_server.trim();
     let (host, port) = split_host_port(if raw.is_empty() { "1.1.1.1:853" } else { raw }, 853)?;
-    let mut stream = outbound::open(server, &host, port, settings).await?;
+    let mut stream = outbound::open_force(server, &host, port, settings).await?;
     let sni = if host.parse::<IpAddr>().is_ok() {
         "cloudflare-dns.com".to_string()
     } else {
@@ -1079,7 +1079,7 @@ async fn dns_doh(server: &Server, settings: &Settings, query: &[u8]) -> Result<V
     // Bootstrap-IP: адрес DoH-сервера нельзя резолвить через наш же DNS.
     let bootstrap = settings.dns_bootstrap.trim();
     let bootstrap = if bootstrap.is_empty() { "1.1.1.1" } else { bootstrap };
-    let mut stream = outbound::open(server, bootstrap, port, settings).await?;
+    let mut stream = outbound::open_force(server, bootstrap, port, settings).await?;
     let tls = serde_json::json!({ "tls": { "enabled": true, "server_name": host } });
     stream = super::tls::maybe_wrap(stream, &tls, &host).await?;
     super::doh::exchange(&mut stream, &host, path, query).await

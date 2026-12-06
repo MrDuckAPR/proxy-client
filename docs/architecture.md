@@ -196,6 +196,10 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
 
 - [x] Kill switch / always-on VPN: приложение не откатывается в direct при падении VPN/DNS,
       `VpnService.Builder.setBlocking`, плюс инструкция ниже; полный system kill switch включается в Android VPN-настройках.
+      В TUN-пути решение direct/proxy принимается один раз с учётом kill switch, а соединение
+      открывается через `open_force`, поэтому повторная проверка direct-правил не может увести
+      трафик напрямую. DNS/DoT/DoH также идут только через прокси.
+- [ ] Windows kill switch через WFP: блокировка при остановленном ядре требует админ-стенда.
 - [x] Раздельное туннелирование по приложениям Android: `addAllowedApplication` /
       `addDisallowedApplication` + выбор пакетов в UI.
 - [x] SNI-сниффинг TLS ClientHello для роутинга по домену без нашего DNS (устойчивость к DoH).
