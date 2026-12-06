@@ -73,7 +73,9 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
    через upstream, для direct — напрямую. Ответ кэшируется по TTL.
    В настройках можно включить DoT (`dns_mode: dot`, по умолчанию
    `1.1.1.1:853`) или DoH (`dns_mode: doh`, по умолчанию
-   `https://cloudflare-dns.com/dns-query`, bootstrap IP `1.1.1.1`).
+   `https://cloudflare-dns.com/dns-query`; bootstrap IP подбирается для
+   Cloudflare, Google и Quad9, для остальных задаётся вручную). Для DoT
+   известные IP получают правильный SNI сертификата (`8.8.8.8` → `dns.google`).
    Шифрованный режим не откатывается в открытый UDP/TCP DNS при ошибке,
    поэтому сбой канала виден как ошибка, а не как утечка. Ответ принимается
    только при совпадении transaction ID, QR-бита, имени вопроса и qtype/qclass;

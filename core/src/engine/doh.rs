@@ -8,13 +8,13 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 
 pub async fn exchange(
     stream: &mut BoxStream,
-    host: &str,
+    authority: &str,
     path: &str,
     query: &[u8],
 ) -> Result<Vec<u8>, String> {
     let mut req = Vec::with_capacity(query.len() + 160);
     req.extend_from_slice(format!("POST {path} HTTP/1.1\r\n").as_bytes());
-    req.extend_from_slice(format!("Host: {host}\r\n").as_bytes());
+    req.extend_from_slice(format!("Host: {authority}\r\n").as_bytes());
     req.extend_from_slice(b"Accept: application/dns-message\r\n");
     req.extend_from_slice(b"Content-Type: application/dns-message\r\n");
     req.extend_from_slice(format!("Content-Length: {}\r\n", query.len()).as_bytes());

@@ -1031,11 +1031,7 @@ async fn dns_dot(server: &Server, settings: &Settings, query: &[u8]) -> Result<V
     let raw = settings.dns_server.trim();
     let (host, port) = split_host_port(if raw.is_empty() { "1.1.1.1:853" } else { raw }, 853)?;
     let mut stream = outbound::open_force(server, &host, port, settings).await?;
-    let sni = if host.parse::<IpAddr>().is_ok() {
-        "cloudflare-dns.com".to_string()
-    } else {
-        host.clone()
-    };
+    let sni = dot_server_name(&host);
     let tls = serde_json::json!({ "tls": { "enabled": true, "server_name": sni } });
     stream = super::tls::maybe_wrap(stream, &tls, &host).await?;
 
@@ -1083,12 +1079,49 @@ async fn dns_doh(server: &Server, settings: &Settings, query: &[u8]) -> Result<V
         return Err("DoH: нет хоста".into());
     }
     // Bootstrap-IP: адрес DoH-сервера нельзя резолвить через наш же DNS.
-    let bootstrap = settings.dns_bootstrap.trim();
-    let bootstrap = if bootstrap.is_empty() { "1.1.1.1" } else { bootstrap };
-    let mut stream = outbound::open_force(server, bootstrap, port, settings).await?;
+    let bootstrap = doh_bootstrap(&host, &settings.dns_bootstrap)?;
+    let mut stream = outbound::open_force(server, &bootstrap, port, settings).await?;
     let tls = serde_json::json!({ "tls": { "enabled": true, "server_name": host } });
     stream = super::tls::maybe_wrap(stream, &tls, &host).await?;
-    super::doh::exchange(&mut stream, &host, path, query).await
+    super::doh::exchange(&mut stream, authority, path, query).await
+}
+
+/// SNI для DoT: у известных провайдеров IP не совпадает с именем в
+/// сертификате, поэтому подставляем каноническое имя.
+fn dot_server_name(host: &str) -> String {
+    match host {
+        "1.1.1.1" | "1.0.0.1" => "cloudflare-dns.com",
+        "8.8.8.8" | "8.8.4.4" => "dns.google",
+        "9.9.9.9" | "149.112.112.112" => "dns.quad9.net",
+        _ => host,
+    }
+    .to_string()
+}
+
+/// IP для подключения к DoH-серверу. Для IP-хоста используем его самого,
+/// для известных провайдеров — их адрес; иначе bootstrap нужно задать явно,
+/// чтобы не отправить TLS с чужим SNI на первый попавшийся IP.
+fn doh_bootstrap(host: &str, configured: &str) -> Result<String, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return Ok(configured.to_string());
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(host.to_string());
+    }
+    let name = host.to_ascii_lowercase();
+    if name == "dns.google" || name.ends_with(".dns.google") {
+        return Ok("8.8.8.8".into());
+    }
+    if name == "cloudflare-dns.com" || name.ends_with(".cloudflare-dns.com") {
+        return Ok("1.1.1.1".into());
+    }
+    if name == "dns.quad9.net" || name.ends_with(".dns.quad9.net") {
+        return Ok("9.9.9.9".into());
+    }
+    Err(format!(
+        "DoH: для {host} укажите bootstrap IP в настройках"
+    ))
 }
 
 fn split_host_port(s: &str, default_port: u16) -> Result<(String, u16), String> {
@@ -1152,7 +1185,25 @@ async fn dns_udp_direct(query: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod dns_endpoint_tests {
-    use super::split_host_port;
+    use super::{doh_bootstrap, dot_server_name, split_host_port};
+
+    #[test]
+    fn maps_dot_ips_to_certificate_names() {
+        assert_eq!(dot_server_name("1.1.1.1"), "cloudflare-dns.com");
+        assert_eq!(dot_server_name("8.8.4.4"), "dns.google");
+        assert_eq!(dot_server_name("149.112.112.112"), "dns.quad9.net");
+        assert_eq!(dot_server_name("dns.example"), "dns.example");
+    }
+
+    #[test]
+    fn picks_doh_bootstrap_without_leaking_the_name() {
+        assert_eq!(doh_bootstrap("dns.google", "").unwrap(), "8.8.8.8");
+        assert_eq!(doh_bootstrap("cloudflare-dns.com", "").unwrap(), "1.1.1.1");
+        assert_eq!(doh_bootstrap("dns.quad9.net", "").unwrap(), "9.9.9.9");
+        assert_eq!(doh_bootstrap("9.9.9.9", "").unwrap(), "9.9.9.9");
+        assert_eq!(doh_bootstrap("doh.example", "192.0.2.1").unwrap(), "192.0.2.1");
+        assert!(doh_bootstrap("doh.example", "").is_err());
+    }
 
     #[test]
     fn parses_dot_and_doh_endpoints() {

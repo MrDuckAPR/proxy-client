@@ -287,7 +287,7 @@ const SETTINGS_SCHEMA = [
     { k: 'allow_lan', t: 'switch', label: 'Доступ из локальной сети', hint: 'Другие устройства смогут использовать этот прокси. Авторизации нет — включайте только в доверенной сети.' },
     { k: 'dns_mode', t: 'select', label: 'DNS', opts: [['auto', 'Авто'], ['dot', 'DoT (шифрованный)'], ['doh', 'DoH (шифрованный)']], hint: 'DoT и DoH не откатываются в открытый DNS: при ошибке приложение просто не получит ответ.' },
     { k: 'dns_server', t: 'text', label: 'DNS-сервер', hint: 'DoT: адрес:порт. DoH: https:// URL. Пусто — Cloudflare.' },
-    { k: 'dns_bootstrap', t: 'text', label: 'Bootstrap IP для DoH', hint: 'IP, к которому подключаться за DoH-сервером, чтобы не резолвить его через себя. Пусто — 1.1.1.1.' },
+    { k: 'dns_bootstrap', t: 'text', label: 'Bootstrap IP для DoH', hint: 'IP, к которому подключаться за DoH-сервером, чтобы не резолвить его через себя. Пусто — автоматически для Cloudflare, Google и Quad9; для другого сервера укажите IP вручную.' },
     { k: 'kill_switch', t: 'switch', label: 'Kill switch', hint: 'Не откатываться в direct при падении VPN/DNS. Полный kill switch на Android требует включить system Always-on VPN + «Block connections without VPN».' },
     { k: 'auto_select_best', t: 'switch', label: 'Выбирать самый быстрый сервер', hint: 'Health-check перед подключением, автоматический выбор минимальной TCP-задержки.' },
   ] },
