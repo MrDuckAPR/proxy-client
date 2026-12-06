@@ -75,7 +75,9 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
    `1.1.1.1:853`) или DoH (`dns_mode: doh`, по умолчанию
    `https://cloudflare-dns.com/dns-query`, bootstrap IP `1.1.1.1`).
    Шифрованный режим не откатывается в открытый UDP/TCP DNS при ошибке,
-   поэтому сбой канала виден как ошибка, а не как утечка.
+   поэтому сбой канала виден как ошибка, а не как утечка. Ответ принимается
+   только при совпадении transaction ID, QR-бита, имени вопроса и qtype/qclass;
+   чужие датаграммы в direct UDP игнорируются, а не попадают в кэш.
 6. По `IP → домен` выбирается правило. `proxy_domains` имеет приоритет,
    частные/LAN-адреса идут напрямую.
 7. TCP-поток уходит в `outbound`: HTTP CONNECT, SOCKS5, VLESS, Trojan,

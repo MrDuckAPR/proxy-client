@@ -61,6 +61,34 @@ impl DomainCache {
     }
 }
 
+/// Похож ли ответ на запрос: тот же ID, это ответ (QR), совпадают имя
+/// вопроса и qtype/qclass. Без этой проверки поздний ответ на другой запрос
+/// мог попасть в кэш «IP → домен» и изменить маршрутизацию.
+pub fn validate_response(query: &[u8], resp: &[u8]) -> bool {
+    if query.len() < 12 || resp.len() < 12 {
+        return false;
+    }
+    if resp[2] & 0x80 == 0 || query[..2] != resp[..2] {
+        return false;
+    }
+    let qdcount = u16::from_be_bytes([query[4], query[5]]);
+    if qdcount == 0 || u16::from_be_bytes([resp[4], resp[5]]) == 0 {
+        return false;
+    }
+    let (Some((qname, qnext)), Some((rname, rnext))) =
+        (read_name(query, 12), read_name(resp, 12))
+    else {
+        return false;
+    };
+    if !qname.eq_ignore_ascii_case(&rname) {
+        return false;
+    }
+    if query.len() < qnext + 4 || resp.len() < rnext + 4 {
+        return false;
+    }
+    query[qnext..qnext + 4] == resp[rnext..rnext + 4]
+}
+
 /// Имя из вопроса DNS-запроса.
 pub fn query_name(msg: &[u8]) -> Option<String> {
     if msg.len() < 12 || u16::from_be_bytes([msg[4], msg[5]]) == 0 {
@@ -225,6 +253,40 @@ mod tests {
 
         cache.insert("second.example", &[(ip, 300)]);
         assert_eq!(cache.lookup_all(ip), vec!["second.example", "example.com"]);
+    }
+
+    #[test]
+    fn validates_transaction_and_question() {
+        let question = b"\x07example\x03com\x00";
+        let mut query = Vec::new();
+        query.extend_from_slice(&0x1234u16.to_be_bytes());
+        query.extend_from_slice(&0x0100u16.to_be_bytes());
+        query.extend_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&0u16.to_be_bytes());
+        query.extend_from_slice(&0u16.to_be_bytes());
+        query.extend_from_slice(&0u16.to_be_bytes());
+        query.extend_from_slice(question);
+        query.extend_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&1u16.to_be_bytes());
+
+        let resp = response(question, 1, &[(1, 60, &[192, 0, 2, 1])]);
+        assert!(validate_response(&query, &resp));
+
+        let mut wrong_id = resp.clone();
+        wrong_id[0] ^= 0x01;
+        assert!(!validate_response(&query, &wrong_id));
+
+        let mut not_response = resp.clone();
+        not_response[2] &= 0x7F;
+        assert!(!validate_response(&query, &not_response));
+
+        let mut wrong_name = resp.clone();
+        wrong_name[13] = b'x';
+        assert!(!validate_response(&query, &wrong_name));
+
+        let mut wrong_type = resp.clone();
+        wrong_type[query.len() - 4] = 28;
+        assert!(!validate_response(&query, &wrong_type));
     }
 
     #[test]

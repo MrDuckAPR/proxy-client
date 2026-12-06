@@ -971,6 +971,12 @@ async fn dns_query(
         }
     };
 
+    // Поздний или подменённый ответ не должен попасть ни к приложению,
+    // ни в кэш маршрутизации.
+    if !dns::validate_response(query, &resp) {
+        return Err("DNS: ответ не соответствует запросу".into());
+    }
+
     // Ответ мог прийти любым путём; в обоих случаях запоминаем IP → домен.
     if let Some(name) = name {
         let answers = dns::answers(&resp);
@@ -1122,9 +1128,22 @@ async fn dns_udp_direct(query: &[u8]) -> Result<Vec<u8>, String> {
             continue;
         }
         let mut buf = vec![0u8; 65_535];
-        match timeout(Duration::from_secs(4), sock.recv(&mut buf)).await {
-            Ok(Ok(n)) => { buf.truncate(n); return Ok(buf); }
-            Ok(Err(e)) => last = e.to_string(),
+        // Игнорируем чужие/устаревшие датаграммы и ждём ответ на свой запрос.
+        let recv = async {
+            loop {
+                let n = sock
+                    .recv(&mut buf)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if dns::validate_response(query, &buf[..n]) {
+                    buf.truncate(n);
+                    return Ok::<Vec<u8>, String>(buf);
+                }
+            }
+        };
+        match timeout(Duration::from_secs(4), recv).await {
+            Ok(Ok(buf)) => return Ok(buf),
+            Ok(Err(e)) => last = e,
             Err(_) => last = "DNS: таймаут".into(),
         }
     }
