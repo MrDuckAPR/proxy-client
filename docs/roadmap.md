@@ -25,7 +25,7 @@
 
 - [x] UDP-фундамент: таблица сессий, direct/SOCKS5/Shadowsocks.
 - [x] Trojan UDP и VLESS UDP (код и мок-тесты; на реальных серверах и устройствах ещё не проверено).
-- [x] VMess AEAD: заголовок, AES-128-GCM, TCP и UDP (код и тесты KDF/заголовка/чанков).
+- [x] VMess AEAD: заголовок, AES-128-GCM и ChaCha20-Poly1305 по полю `security`, TCP/WS/TLS и UDP (код и тесты KDF/заголовка/чанков); `none/zero` дают явную ошибку.
 - [x] DNS DoT/DoH с запретом fallback в открытый DNS; выбор режима в настройках.
 - [x] Kill switch в TUN: решение direct/proxy фиксируется до открытия соединения, `open_force` исключает повторный direct для TCP и DNS.
 - [x] DNS-hardening: проверка ID/вопроса ответа, отбрасывание чужих UDP-датаграмм, защита кэша от поздних ответов.
