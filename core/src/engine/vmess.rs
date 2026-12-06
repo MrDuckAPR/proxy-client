@@ -231,6 +231,23 @@ enum BodyCipher {
     ChaCha(ChaCha20Poly1305),
 }
 
+/// Security-байт заголовка VMess. `auto` в Xray на десктопе означает
+/// AES-128-GCM; ChaCha выбирается только явно.
+fn vmess_security(ob: &Value) -> Result<u8, String> {
+    let raw = ob
+        .get("security")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .trim()
+        .to_ascii_lowercase();
+    match raw.as_str() {
+        "" | "auto" | "aes-128-gcm" | "aes-128" => Ok(0x02),
+        "chacha20-poly1305" | "chacha20" => Ok(0x03),
+        "none" | "zero" => Err("VMess: security none/zero пока не поддерживается".into()),
+        other => Err(format!("VMess: неизвестное шифрование «{other}»")),
+    }
+}
+
 fn body_cipher(key: &[u8; 16], security: u8) -> Result<BodyCipher, String> {
     match security {
         0x02 => Ok(BodyCipher::Aes(
@@ -347,7 +364,7 @@ async fn open_session(server: &Server, host: &str, port: u16, command: u8) -> Re
     rand::thread_rng().fill_bytes(&mut body_key);
     rand::thread_rng().fill_bytes(&mut body_iv);
     rand::thread_rng().fill_bytes(&mut response_v);
-    let security = 0x02; // AES-128-GCM
+    let security = vmess_security(ob)?;
     let opt = 0x01; // стандартный поток данных, без маскирования
 
     let mut cmd = Vec::with_capacity(80);
@@ -582,18 +599,39 @@ mod tests {
         assert_eq!(plain, data);
     }
 
+    #[test]
+    fn selects_vmess_security_from_config() {
+        assert_eq!(vmess_security(&serde_json::json!({})).unwrap(), 0x02);
+        assert_eq!(
+            vmess_security(&serde_json::json!({"security": "auto"})).unwrap(),
+            0x02
+        );
+        assert_eq!(
+            vmess_security(&serde_json::json!({"security": "aes-128-gcm"})).unwrap(),
+            0x02
+        );
+        assert_eq!(
+            vmess_security(&serde_json::json!({"security": "chacha20-poly1305"})).unwrap(),
+            0x03
+        );
+        assert!(vmess_security(&serde_json::json!({"security": "none"})).is_err());
+        assert!(vmess_security(&serde_json::json!({"security": "unknown"})).is_err());
+    }
+
     #[tokio::test]
     async fn body_chunk_roundtrip() {
-        let key = [7u8; 16];
-        let iv = [9u8; 16];
-        let cipher = body_cipher(&key, 0x02).unwrap();
-        let (mut a, mut b) = tokio::io::duplex(4096);
-        let mut wc = 0u16;
-        write_chunk(&mut a, &cipher, &iv, &mut wc, b"hello vmess").await.unwrap();
-        let mut rc = 0u16;
-        let got = read_chunk(&mut b, &cipher, &iv, &mut rc).await.unwrap().unwrap();
-        assert_eq!(got, b"hello vmess");
-        assert_eq!(wc, rc);
+        for security in [0x02u8, 0x03] {
+            let key = [7u8; 16];
+            let iv = [9u8; 16];
+            let cipher = body_cipher(&key, security).unwrap();
+            let (mut a, mut b) = tokio::io::duplex(4096);
+            let mut wc = 0u16;
+            write_chunk(&mut a, &cipher, &iv, &mut wc, b"hello vmess").await.unwrap();
+            let mut rc = 0u16;
+            let got = read_chunk(&mut b, &cipher, &iv, &mut rc).await.unwrap().unwrap();
+            assert_eq!(got, b"hello vmess");
+            assert_eq!(wc, rc);
+        }
     }
 
     #[test]
