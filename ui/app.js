@@ -46,6 +46,24 @@ const S = {
   soundOn: localStorage.getItem('vela-sound') !== 'off',
 };
 
+// ───────── акцентная тема ─────────
+const ACCENTS = ['teal', 'amber', 'violet', 'mono'];
+const ACCENT_LABELS = { teal: 'Бирюза', amber: 'Янтарь', violet: 'Неон', mono: 'Монохром' };
+function currentAccent() {
+  const saved = localStorage.getItem('vela-accent');
+  return ACCENTS.includes(saved) ? saved : 'mono';
+}
+function applyAccent(name, save = true) {
+  if (!ACCENTS.includes(name)) name = 'mono';
+  document.body.dataset.accent = name;
+  if (save) localStorage.setItem('vela-accent', name);
+  $$('.accent-swatch').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.accent === name)));
+}
+applyAccent(currentAccent(), false);
+function bindAccentPicker(root) {
+  $$('.accent-swatch', root).forEach((b) => b.addEventListener('click', () => applyAccent(b.dataset.accent)));
+}
+
 // ───────── форматирование ─────────
 function fmtBytes(n) {
   const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
@@ -371,6 +389,7 @@ const SETTINGS_SCHEMA = [
     { k: 'split_apps', t: 'apps', label: 'Приложения', hint: 'Отметьте приложения. Изменения вступят после переподключения.', androidOnly: true },
   ] },
   { title: 'Оформление', items: [
+    { k: 'accent', t: 'accent', label: 'Акцентный цвет', hint: 'Меняет цвет кнопок, выделений и кольца подключения. На работу VPN не влияет.' },
     { k: 'festive', t: 'switch', label: 'Новогоднее оформление', hint: 'Снег, гирлянда и мягкие праздничные акценты. На VPN не влияет.' },
   ] },
   { title: 'Обновления', items: [
@@ -412,8 +431,12 @@ function buildSettings() {
       } else if (it.t === 'apps') {
         ctl = el('div', { class: 'app-picker', id });
         renderAppPicker(ctl, it.k, v || []);
+      } else if (it.t === 'accent') {
+        ctl = el('div', { class: 'accent-picker', id, role: 'radiogroup', 'aria-label': it.label },
+          ACCENTS.map((a) => el('button', { type: 'button', class: 'accent-swatch', 'data-accent': a, 'aria-pressed': String(a === currentAccent()) }, el('i'), el('span', {}, ACCENT_LABELS[a]))));
+        bindAccentPicker(ctl);
       }
-      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps';
+      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps' || it.t === 'accent';
       const wide = stack || it.t === 'number' || it.t === 'select';
       let hint = it.hint;
       if (it.k === 'kill_switch' && S.platform === 'windows' && v && !S.killSwitchActive) {
@@ -979,6 +1002,14 @@ $('#help-close').addEventListener('click', () => closeDialog(helpDlg));
   if (e.target === d) closeDialog(d);
 }));
 
+// ───── стартовый экран и выбор акцента ─────
+const welcomeDlg = $('#welcome-dlg');
+bindAccentPicker(welcomeDlg);
+$('#welcome-start').addEventListener('click', () => {
+  localStorage.setItem('vela-onboarded', '1');
+  closeDialog(welcomeDlg);
+});
+
 // ───── ручной ввод: адрес, порт, логин, пароль ─────
 const dlg = $('#manual-dlg');
 const mf = { kind: $('#m-kind'), host: $('#m-host'), port: $('#m-port'), login: $('#m-login'), pass: $('#m-pass'), name: $('#m-name') };
@@ -1089,6 +1120,7 @@ listen('changed', refresh);
     for (const l of await invoke('get_logs')) addLogLine(l, false);
     setTab('servers');
     await showPendingChangelog();
+    if (!localStorage.getItem('vela-onboarded') && !$('#changelog-dlg').open) openDialog(welcomeDlg);
     setTimeout(() => checkUpdate(false), 1200);
     $('#log').scrollTop = $('#log').scrollHeight;
   } catch (e) {

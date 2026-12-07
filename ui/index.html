@@ -9,7 +9,8 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="festive.css">
 </head>
-<body data-state="disconnected">
+<body data-state="disconnected" data-accent="mono">
+<div class="aura" aria-hidden="true"></div>
 <div class="shell">
 
   <header class="topbar">
@@ -347,6 +348,27 @@
   <div class="dlg-actions">
     <button type="button" id="game-restart" class="btn ghost">Заново</button>
     <button type="button" id="game-close" class="btn primary">Закрыть</button>
+  </div>
+</dialog>
+
+<dialog id="welcome-dlg" class="dlg welcome-dlg" tabindex="-1" aria-labelledby="welcome-title">
+  <div class="welcome-mark" aria-hidden="true"><img src="logo-mark.png" alt=""></div>
+  <h2 id="welcome-title">Добро пожаловать в Vela</h2>
+  <p class="muted">Приватная сеть без лишней настройки. Выберите акцент, добавьте сервер и нажмите большую кнопку.</p>
+  <p class="eyebrow small welcome-eyebrow">Акцентный цвет</p>
+  <div class="accent-picker" role="radiogroup" aria-label="Акцентный цвет">
+    <button type="button" class="accent-swatch" data-accent="teal" aria-pressed="false"><i></i><span>Бирюза</span></button>
+    <button type="button" class="accent-swatch" data-accent="amber" aria-pressed="false"><i></i><span>Янтарь</span></button>
+    <button type="button" class="accent-swatch" data-accent="violet" aria-pressed="false"><i></i><span>Неон</span></button>
+    <button type="button" class="accent-swatch" data-accent="mono" aria-pressed="true"><i></i><span>Монохром</span></button>
+  </div>
+  <div class="welcome-steps">
+    <span><b>1</b> Добавьте сервер</span>
+    <span><b>2</b> Выберите режим</span>
+    <span><b>3</b> Нажмите питание</span>
+  </div>
+  <div class="dlg-actions">
+    <button type="button" id="welcome-start" class="btn primary">Начать</button>
   </div>
 </dialog>
 
