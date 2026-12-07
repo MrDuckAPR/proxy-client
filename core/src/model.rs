@@ -83,6 +83,9 @@ pub struct Settings {
     pub split_mode: SplitMode,
     /// Android package names. Собственный пакет Vela всегда вне VPN.
     pub split_apps: Vec<String>,
+    /// MTU виртуального адаптера TUN. 1500 по умолчанию; нижняя граница
+    /// 1280 (минимум IPv6) помогает в сетях с фрагментацией.
+    pub mtu: u16,
 }
 
 impl Default for Settings {
@@ -105,6 +108,7 @@ impl Default for Settings {
             dns_bootstrap: String::new(),
             split_mode: SplitMode::Off,
             split_apps: vec![],
+            mtu: 1500,
         }
     }
 }
@@ -114,6 +118,9 @@ impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         if self.mixed_port < 1024 {
             return Err("Порт должен быть от 1024 до 65535".into());
+        }
+        if !(1280..=1500).contains(&self.mtu) {
+            return Err("MTU должен быть от 1280 до 1500".into());
         }
         Ok(())
     }

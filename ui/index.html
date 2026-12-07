@@ -23,12 +23,24 @@
       </span>
     </div>
     <div class="top-actions">
+      <button id="sound-toggle" class="icon-btn" type="button" aria-pressed="true" aria-label="Звук интерфейса" title="Звук интерфейса">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9v6h4l5 4V5L8 9H4z"/>
+          <path class="wave" d="M16.5 8.5a5 5 0 0 1 0 7"/>
+          <path class="mute" d="M17 9l5 6M22 9l-5 6"/>
+        </svg>
+      </button>
       <span id="conn-pill" class="conn-pill" data-state="disconnected">
         <i aria-hidden="true"></i><span id="pill-text">Отключено</span>
       </span>
       <span class="ver muted small" id="ver"></span>
     </div>
   </header>
+
+  <div id="offline-banner" class="offline-banner" role="status" hidden>
+    <span>Нет сети: VPN не сможет подключиться к серверу.</span>
+    <button id="offline-game" class="btn ghost tiny" type="button">Скучно? Играть</button>
+  </div>
 
   <div class="app">
 
@@ -56,6 +68,7 @@
 
       <div id="error-box" class="error-box" hidden>
         <pre id="error-text"></pre>
+        <p id="error-hint" class="muted small"></p>
         <button id="error-copy" class="link">Скопировать ошибку</button>
       </div>
 
@@ -124,6 +137,11 @@
           <span class="empty-mark" aria-hidden="true"><img src="logo-mark.png" alt=""></span>
           <h2>Серверов пока нет</h2>
           <p class="muted">Поддерживаются vless:// (TCP/TLS/WS), trojan:// (TLS/WS), ss:// (AEAD), socks5://, http(s):// и подписки. VMess, Hysteria2, TUIC, Reality и gRPC пока не реализованы.</p>
+          <ol class="onboard">
+            <li><b>1</b><span>Вставьте ссылку на сервер или подписку</span></li>
+            <li><b>2</b><span>Выберите сервер в списке</span></li>
+            <li><b>3</b><span>Нажмите большую кнопку питания</span></li>
+          </ol>
           <div class="empty-actions">
             <button id="empty-paste" class="btn primary">Вставить из буфера</button>
             <button id="empty-manual" class="btn">Ввести вручную</button>
@@ -281,6 +299,25 @@
   <ul id="changelog-list" class="changelog-list"></ul>
   <div class="dlg-actions">
     <button type="button" id="changelog-ok" class="btn primary">Понятно</button>
+  </div>
+</dialog>
+
+<dialog id="game-dlg" class="dlg game-dlg" tabindex="-1" aria-labelledby="game-title">
+  <div class="dlg-head">
+    <span class="dlg-icon" aria-hidden="true">🎮</span>
+    <div>
+      <h2 id="game-title">Поймай пакеты</h2>
+      <p class="muted small">Сеть пропала? Ловите пакеты платформой Vela. Стрелки или мышь, пробел — пауза.</p>
+    </div>
+  </div>
+  <canvas id="game-canvas" width="480" height="300" aria-label="Мини-игра: поймай пакеты"></canvas>
+  <div class="game-bar">
+    <span>Очки: <b id="game-score">0</b></span>
+    <span class="muted small" id="game-best"></span>
+  </div>
+  <div class="dlg-actions">
+    <button type="button" id="game-restart" class="btn ghost">Заново</button>
+    <button type="button" id="game-close" class="btn primary">Закрыть</button>
   </div>
 </dialog>
 

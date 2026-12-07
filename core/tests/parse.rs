@@ -168,4 +168,14 @@ fn settings_validate() {
     assert!(s.validate().is_ok());
     s.mixed_port = 80;
     assert!(s.validate().is_err());
+
+    let mut s = Settings::default();
+    s.mtu = 1279;
+    assert!(s.validate().is_err());
+    s.mtu = 1280;
+    assert!(s.validate().is_ok());
+    s.mtu = 1500;
+    assert!(s.validate().is_ok());
+    s.mtu = 1501;
+    assert!(s.validate().is_err());
 }

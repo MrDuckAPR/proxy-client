@@ -27,8 +27,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
 
-const MTU: usize = 1500;
 const DNS_SERVERS: &[&str] = &["1.1.1.1", "2606:4700:4700::1111"];
+
+/// MTU по умолчанию, если настройка не задана (старый data.json).
+const DEFAULT_MTU: u16 = 1500;
+
+fn mtu_of(settings: &Settings) -> usize {
+    let mtu = if settings.mtu == 0 { DEFAULT_MTU } else { settings.mtu };
+    mtu.clamp(1280, 1500) as usize
+}
 
 /// TUN-устройство, полученное из Android VpnService. Держит dup() дескриптора,
 /// поэтому сервис может закрыть свой ParcelFileDescriptor независимо.
@@ -362,7 +369,7 @@ pub async fn start_tun_windows(
             .map_err(|e| format!("Wintun session: {e}"))?,
     );
 
-    if let Err(e) = configure_windows_tun(&adapter, index, v6 != 0) {
+    if let Err(e) = configure_windows_tun(&adapter, index, v6 != 0, mtu_of(&settings)) {
         super::netutil::clear_windows_egress();
         delete_adapter(adapter);
         return Err(e);
@@ -386,9 +393,7 @@ pub async fn start_tun_windows(
 }
 
 #[cfg(windows)]
-const WINTUN_ADAPTER: &str = "Vela";
-
-#[cfg(windows)]
+const WINTUN_ADAPTER: &str = "Vela";#[cfg(windows)]
 const EMBEDDED_WINTUN: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/resources/wintun.dll"));
 
@@ -447,11 +452,12 @@ fn configure_windows_tun(
     adapter: &wintun::Adapter,
     index: u32,
     ipv6: bool,
+    mtu: usize,
 ) -> Result<(), String> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     adapter
-        .set_mtu(MTU)
+        .set_mtu(mtu)
         .map_err(|e| format!("TUN MTU: {e}"))?;
 
     // IPv4: /24 без auto-gateway. Маршрут по умолчанию добавляем сами,
@@ -688,7 +694,7 @@ where D: AsyncRead + AsyncWrite + Unpin + Send + 'static
         .udp_buffer_size(1024)
         .tcp_recv_buffer_size(1 << 20)
         .tcp_send_buffer_size(1 << 20)
-        .mtu(MTU)
+        .mtu(mtu_of(&settings))
         .build()
         .map_err(|e| format!("netstack: {e}"))?;
     let runner = runner.ok_or("netstack: нет TCP-runner")?;

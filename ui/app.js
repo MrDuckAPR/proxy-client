@@ -41,6 +41,9 @@ const S = {
   connectedAt: 0, traffic: { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 },
   apps: null, reconnecting: false, update: null, updateDismissed: false,
   updateProgress: null, updating: false, lastChangelog: null,
+  wantConnected: false, retryTimer: null, retryAt: 0, retryDelay: 3000, retryCount: 0,
+  offline: !navigator.onLine,
+  soundOn: localStorage.getItem('vela-sound') !== 'off',
 };
 
 // ───────── форматирование ─────────
@@ -59,6 +62,7 @@ function fmtTime(sec) {
 
 // ───────── сообщения ─────────
 function toast(text, err = false) {
+  if (err) text = friendlyError(text);
   const t = el('div', { class: 'toast' + (err ? ' err' : ''), role: err ? 'alert' : 'status' }, text);
   $('#toasts').append(t);
   setTimeout(() => {
@@ -102,6 +106,41 @@ async function copy(text, ok = 'Скопировано') {
 }
 const msg = (e) => (typeof e === 'string' ? e : (e && e.message) || String(e));
 
+// ───────── понятные ошибки ─────────
+// Ядро пишет технические ошибки (io, TLS, HTTP-код). Переводим частые случаи
+// на человеческий и даём подсказку, что делать. Сырой текст остаётся в журнале
+// и в «Скопировать ошибку», ничего не теряем.
+const ERROR_HINTS = [
+  [/требует прав администратора|requires administrator|access is denied|отказано в доступе/i,
+    'Нужны права администратора', 'Закройте Vela и запустите exe через «Запуск от имени администратора». TUN и Windows kill switch без этого не работают.'],
+  [/не удалось занять порт|address already in use|10048/i,
+    'Порт уже занят', 'Закройте программу, которая использует этот порт, или смените «Локальный порт» в настройках.'],
+  [/connection refused|отказано в подключении|10061/i,
+    'Сервер отклонил подключение', 'Проверьте адрес и порт: сервер может быть выключен или недоступен.'],
+  [/timed out|таймаут|время ожидания|10060/i,
+    'Сервер не ответил вовремя', 'Возможна блокировка или медленная сеть. Попробуйте другой сервер.'],
+  [/HTTP-прокси ответил: HTTP\/1\.[01] 40[13]/i,
+    'Сервер не принял логин или пароль', 'Проверьте данные прокси: логин, пароль и тип (HTTP/HTTPS).'],
+  [/HTTP-прокси ответил: HTTP\/1\.[01] 50[234]/i,
+    'Сервер временно недоступен', 'Сервер перегружен или упал. Попробуйте позже или выберите другой сервер.'],
+  [/HTTP-прокси ответил/i,
+    'Прокси вернул ошибку', 'Подробности в журнале. Попробуйте другой сервер или проверьте данные прокси.'],
+  [/certificate|сертификат|invalid peer|TLS/i,
+    'Ошибка TLS-сертификата', 'Сертификат сервера мог истечь или соединение подменяют.'],
+  [/DNS|dns/i,
+    'Проблема с DNS', 'Попробуйте другой DNS-сервер или режим DNS в настройках.'],
+];
+function friendlyError(raw) {
+  const text = String(raw || '');
+  const hit = ERROR_HINTS.find(([re]) => re.test(text));
+  return hit ? hit[1] : text;
+}
+function errorHint(raw) {
+  const text = String(raw || '');
+  const hit = ERROR_HINTS.find(([re]) => re.test(text));
+  return hit ? hit[2] : '';
+}
+
 // ───────── данные ─────────
 async function refresh() {
   const d = await invoke('snapshot');
@@ -113,6 +152,7 @@ async function refresh() {
   $('#ver').textContent = `v${d.version} · ${d.core_version}`;
   applyPlatform();
   applyFestive();
+  if (S.status.state === 'connected') S.wantConnected = true;
   if (S.status.state === 'connected' && !S.connectedAt) S.connectedAt = Date.now();
   renderAll();
 }
@@ -173,6 +213,9 @@ function renderHero() {
   let sub = '';
   if (st === 'connected') sub = S.status.message || (sel && sel.name) || '';
   else if (st === 'connecting') sub = sel ? sel.name : '';
+  else if (st === 'error') sub = S.retryAt
+    ? `Переподключение через ${Math.max(1, Math.ceil((S.retryAt - Date.now()) / 1000))} с…`
+    : 'Проверьте журнал или попробуйте другой сервер';
   else if (!S.servers.length) sub = 'Добавьте сервер, чтобы начать';
   else sub = sel ? 'Нажмите, чтобы подключиться к «' + sel.name + '»' : 'Выберите сервер';
   $('#state-sub').textContent = sub;
@@ -180,7 +223,11 @@ function renderHero() {
 
   const box = $('#error-box');
   box.hidden = st !== 'error';
-  if (st === 'error') $('#error-text').textContent = S.status.message;
+  if (st === 'error') {
+    const raw = S.status.message;
+    $('#error-text').textContent = friendlyError(raw) || raw;
+    $('#error-hint').textContent = errorHint(raw);
+  }
 
   $('#stats').hidden = st !== 'connected';
   $$('#mode button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === S.settings.mode)));
@@ -196,6 +243,7 @@ function renderTraffic() {
 }
 setInterval(() => {
   if (S.status.state === 'connected' && S.connectedAt) $('#s-time').textContent = fmtTime(Math.floor((Date.now() - S.connectedAt) / 1000));
+  else if (S.status.state === 'error' && S.retryAt) $('#state-sub').textContent = `Переподключение через ${Math.max(1, Math.ceil((S.retryAt - Date.now()) / 1000))} с…`;
 }, 1000);
 
 // ───────── серверы ─────────
@@ -300,6 +348,7 @@ function applyFestive() {
 const SETTINGS_SCHEMA = [
   { title: 'Подключение', items: [
     { k: 'mixed_port', t: 'number', label: 'Локальный порт', hint: 'Прокси HTTP и SOCKS5 на 127.0.0.1. Нужен только в режиме «Только порт».' },
+    { k: 'mtu', t: 'number', label: 'MTU', min: 1280, max: 1500, hint: 'Размер пакета TUN: 1500 по умолчанию, 1280 помогает в сетях с фрагментацией (мобильный интернет, некоторые провайдеры).' },
     { k: 'allow_lan', t: 'switch', label: 'Доступ из локальной сети', hint: 'Другие устройства смогут использовать этот прокси. Авторизации нет — включайте только в доверенной сети.' },
     { k: 'dns_mode', t: 'select', label: 'DNS', opts: [['auto', 'Авто'], ['dot', 'DoT (шифрованный)'], ['doh', 'DoH (шифрованный)']], hint: 'DoT и DoH не откатываются в открытый DNS: при ошибке приложение просто не получит ответ.' },
     { k: 'dns_server', t: 'text', label: 'DNS-сервер', hint: 'DoT: адрес:порт. DoH: https:// URL. Пусто — Cloudflare.' },
@@ -349,8 +398,8 @@ function buildSettings() {
         ctl = el('span', { class: 'switch' }, el('input', { type: 'checkbox', id, checked: !!v }), el('i'));
         $('input', ctl).addEventListener('change', (e) => setSetting(it.k, e.target.checked));
       } else if (it.t === 'number') {
-        ctl = el('input', { type: 'number', id, value: v, min: 1024, max: 65535 });
-        ctl.addEventListener('change', (e) => setSetting(it.k, parseInt(e.target.value, 10) || 2080));
+        ctl = el('input', { type: 'number', id, value: v, min: it.min ?? 1024, max: it.max ?? 65535 });
+        ctl.addEventListener('change', (e) => setSetting(it.k, parseInt(e.target.value, 10) || (it.min ?? 2080)));
       } else if (it.t === 'select') {
         ctl = el('select', { id }, it.opts.map(([val, name]) => el('option', { value: val, selected: val === v }, name)));
         ctl.addEventListener('change', (e) => setSetting(it.k, e.target.value));
@@ -527,6 +576,229 @@ async function setSetting(key, value) {
   } catch (e) { toast(msg(e), true); await refresh(); buildSettings(); }
 }
 
+// ───────── звук и вибрация ─────────
+let audioCtx = null;
+function playTone(ok = true) {
+  if (!S.soundOn) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const now = audioCtx.currentTime;
+    const notes = ok ? [523.25, 659.25, 783.99] : [392, 311.13];
+    notes.forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const t = now + i * 0.07;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.05, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  } catch (_) {}
+}
+function feedback(ok = true) {
+  playTone(ok);
+  if (ok && S.platform === 'android' && navigator.vibrate) {
+    try { navigator.vibrate([18, 40, 24]); } catch (_) {}
+  }
+}
+
+// ───────── нет сети / автопереподключение ─────────
+const offlineBanner = $('#offline-banner');
+function cancelRetry() {
+  clearTimeout(S.retryTimer);
+  S.retryTimer = null;
+  S.retryAt = 0;
+}
+function scheduleRetry() {
+  if (!S.wantConnected || S.offline || S.retryTimer) return;
+  S.retryCount += 1;
+  if (S.retryCount > 6) {
+    toast('Автопереподключение остановлено: сервер не отвечает. Нажмите кнопку, чтобы попробовать снова.', true);
+    return;
+  }
+  const delay = S.retryDelay;
+  S.retryAt = Date.now() + delay;
+  S.retryTimer = setTimeout(async () => {
+    S.retryTimer = null;
+    S.retryAt = 0;
+    if (!S.wantConnected || S.offline || S.status.state === 'connected') return;
+    try {
+      await invoke('connect');
+    } catch (_) {
+      if (S.wantConnected && !S.offline) {
+        S.retryDelay = Math.min(S.retryDelay * 2, 60000);
+        scheduleRetry();
+      }
+    }
+  }, delay);
+}
+function updateOffline() {
+  S.offline = !navigator.onLine;
+  offlineBanner.hidden = !S.offline;
+  if (S.offline) cancelRetry();
+  else if (S.wantConnected && S.status.state !== 'connected') scheduleRetry();
+}
+window.addEventListener('online', updateOffline);
+window.addEventListener('offline', updateOffline);
+
+// ───────── пасхалка: 7 кликов по логотипу ─────────
+let logoClicks = 0;
+let logoTimer = null;
+$('.brand-mark').addEventListener('click', () => {
+  logoClicks++;
+  clearTimeout(logoTimer);
+  logoTimer = setTimeout(() => { logoClicks = 0; }, 1200);
+  if (logoClicks >= 7) {
+    logoClicks = 0;
+    party();
+    toast('🎉 Пасхалка найдена! Хорошей сети и попутного ветра.');
+  }
+});
+function party() {
+  const colors = ['#ffd28a', '#ff9d9d', '#8bf0c0', '#9ed8ff', '#f3e7ff'];
+  for (let i = 0; i < 48; i++) {
+    const c = el('span', { class: 'confetti' });
+    c.style.left = 50 + (Math.random() - 0.5) * 24 + 'vw';
+    c.style.top = '16vh';
+    c.style.background = colors[i % colors.length];
+    c.style.setProperty('--dx', (Math.random() - 0.5) * 90 + 'vw');
+    c.style.setProperty('--dy', 40 + Math.random() * 45 + 'vh');
+    c.style.setProperty('--rot', Math.random() * 720 - 360 + 'deg');
+    c.style.animationDelay = Math.random() * 0.25 + 's';
+    document.body.append(c);
+    setTimeout(() => c.remove(), 3200);
+  }
+}
+
+// ───────── мини-игра «Поймай пакеты» ─────────
+const gameDlg = $('#game-dlg');
+const gameCanvas = $('#game-canvas');
+const gameCtx = gameCanvas.getContext('2d');
+const GAME_W = 480, GAME_H = 300;
+const game = {
+  raf: 0, running: false, paused: false, score: 0,
+  best: +(localStorage.getItem('vela-game-best') || 0),
+  packets: [], x: GAME_W / 2, keys: new Set(), last: 0, spawn: 0,
+};
+function gameBest() {
+  if (game.score > game.best) {
+    game.best = game.score;
+    localStorage.setItem('vela-game-best', String(game.best));
+  }
+  $('#game-best').textContent = game.best ? `Рекорд: ${game.best}` : '';
+}
+function gameReset() {
+  gameBest();
+  game.score = 0;
+  game.packets = [];
+  game.x = GAME_W / 2;
+  game.spawn = 0;
+  game.paused = false;
+  $('#game-score').textContent = '0';
+}
+function gameDraw() {
+  gameCtx.clearRect(0, 0, GAME_W, GAME_H);
+  gameCtx.strokeStyle = 'rgba(255,255,255,.05)';
+  gameCtx.lineWidth = 1;
+  for (let x = 0; x < GAME_W; x += 60) {
+    gameCtx.beginPath(); gameCtx.moveTo(x, 0); gameCtx.lineTo(x, GAME_H); gameCtx.stroke();
+  }
+  for (const p of game.packets) {
+    gameCtx.fillStyle = p.bad ? '#ff6f7d' : '#8bf0c0';
+    gameCtx.fillRect(p.x - 7, p.y - 5, 14, 10);
+    gameCtx.fillStyle = 'rgba(0,0,0,.35)';
+    gameCtx.fillRect(p.x - 4, p.y - 2, 8, 4);
+  }
+  gameCtx.fillStyle = '#d3d6de';
+  gameCtx.fillRect(game.x - 34, GAME_H - 22, 68, 9);
+  gameCtx.fillStyle = 'rgba(211,214,222,.35)';
+  gameCtx.fillRect(game.x - 20, GAME_H - 30, 40, 6);
+  if (game.paused) {
+    gameCtx.fillStyle = 'rgba(0,0,0,.45)';
+    gameCtx.fillRect(0, 0, GAME_W, GAME_H);
+    gameCtx.fillStyle = '#ececee';
+    gameCtx.font = '600 20px sans-serif';
+    gameCtx.textAlign = 'center';
+    gameCtx.fillText('Пауза', GAME_W / 2, GAME_H / 2);
+  }
+}
+function gameStep(t) {
+  if (!game.running) return;
+  const dt = Math.min(40, t - (game.last || t));
+  game.last = t;
+  if (!game.paused) {
+    game.spawn -= dt;
+    if (game.spawn <= 0) {
+      game.spawn = Math.max(320, 900 - game.score * 18);
+      game.packets.push({
+        x: 24 + Math.random() * (GAME_W - 48), y: -10,
+        vy: 0.12 + Math.random() * 0.1 + game.score * 0.004,
+        bad: Math.random() < 0.18,
+      });
+    }
+    if (game.keys.has('ArrowLeft') || game.keys.has('a')) game.x -= 0.32 * dt;
+    if (game.keys.has('ArrowRight') || game.keys.has('d')) game.x += 0.32 * dt;
+    game.x = Math.max(38, Math.min(GAME_W - 38, game.x));
+    for (const p of game.packets) p.y += p.vy * dt;
+    game.packets = game.packets.filter((p) => {
+      if (p.y >= GAME_H - 26 && p.y <= GAME_H - 8 && Math.abs(p.x - game.x) < 40) {
+        game.score = p.bad ? Math.max(0, game.score - 1) : game.score + 1;
+        $('#game-score').textContent = game.score;
+        return false;
+      }
+      return p.y < GAME_H + 12;
+    });
+  }
+  gameDraw();
+  game.raf = requestAnimationFrame(gameStep);
+}
+function gameStart() {
+  gameReset();
+  if (!game.running) {
+    game.running = true;
+    game.last = 0;
+    game.raf = requestAnimationFrame(gameStep);
+  }
+}
+function gameStop() {
+  game.running = false;
+  cancelAnimationFrame(game.raf);
+  gameBest();
+}
+$('#offline-game').addEventListener('click', () => { openDialog(gameDlg); gameStart(); });
+$('#game-close').addEventListener('click', () => { gameStop(); closeDialog(gameDlg); });
+$('#game-restart').addEventListener('click', gameStart);
+gameDlg.addEventListener('close', gameStop);
+gameCanvas.addEventListener('pointermove', (e) => {
+  const r = gameCanvas.getBoundingClientRect();
+  game.x = ((e.clientX - r.left) / r.width) * GAME_W;
+});
+gameCanvas.addEventListener('pointerdown', (e) => {
+  const r = gameCanvas.getBoundingClientRect();
+  game.x = ((e.clientX - r.left) / r.width) * GAME_W;
+});
+window.addEventListener('keydown', (e) => {
+  if (!gameDlg.open) return;
+  if (['ArrowLeft', 'ArrowRight', 'a', 'd'].includes(e.key)) { e.preventDefault(); game.keys.add(e.key); }
+  if (e.key === ' ') { e.preventDefault(); game.paused = !game.paused; }
+});
+window.addEventListener('keyup', (e) => game.keys.delete(e.key));
+
+// ───────── переключатель звука ─────────
+const soundBtn = $('#sound-toggle');
+function renderSound() { soundBtn.setAttribute('aria-pressed', String(S.soundOn)); }
+soundBtn.addEventListener('click', () => {
+  S.soundOn = !S.soundOn;
+  localStorage.setItem('vela-sound', S.soundOn ? 'on' : 'off');
+  renderSound();
+  if (S.soundOn) playTone(true);
+});
+renderSound();
+
 // ───────── журнал ─────────
 function addLogLine(line, scroll = true) {
   const box = $('#log');
@@ -577,12 +849,23 @@ $('#power').addEventListener('click', async () => {
     // «Подключаем…» можно отменить: раньше кнопка молча игнорировала клик,
     // из-за чего интерфейс казался зависшим.
     if (st === 'connecting') {
+      S.wantConnected = false;
+      cancelRetry();
       await invoke('disconnect');
       toast('Подключение отменено');
       return;
     }
-    if (st === 'connected') await invoke('disconnect');
-    else await invoke('connect');
+    if (st === 'connected') {
+      S.wantConnected = false;
+      cancelRetry();
+      await invoke('disconnect');
+    } else {
+      S.wantConnected = true;
+      S.retryDelay = 3000;
+      S.retryCount = 0;
+      cancelRetry();
+      await invoke('connect');
+    }
   } catch (e) { toast(msg(e), true); }
 });
 $('#apply').addEventListener('click', reconnect);
@@ -752,9 +1035,23 @@ window.addEventListener('resize', () => setTab(S.tab));
 listen('status', (e) => {
   const prev = S.status.state;
   S.status = e.payload;
-  if (S.status.state === 'connected' && prev !== 'connected') { S.connectedAt = Date.now(); S.traffic = { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 }; renderTraffic(); }
-  if (S.status.state !== 'connected') S.connectedAt = 0;
-  if (S.status.state !== 'connected') S.pending = false;
+  const st = S.status.state;
+  if (st === 'connected' && prev !== 'connected') {
+    S.connectedAt = Date.now();
+    S.traffic = { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 };
+    renderTraffic();
+    S.wantConnected = true;
+    S.retryDelay = 3000;
+    S.retryCount = 0;
+    cancelRetry();
+    feedback(true);
+  }
+  if (st === 'error' && S.wantConnected && !S.offline) {
+    scheduleRetry();
+    S.retryDelay = Math.min(S.retryDelay * 2, 60000);
+  }
+  if (st !== 'connected') S.connectedAt = 0;
+  if (st !== 'connected') S.pending = false;
   renderHero();
 });
 listen('traffic', (e) => { S.traffic = e.payload; renderTraffic(); });
@@ -771,6 +1068,7 @@ listen('changed', refresh);
 (async function init() {
   try {
     await refresh();
+    updateOffline();
     buildSettings();
     for (const l of await invoke('get_logs')) addLogLine(l, false);
     setTab('servers');
