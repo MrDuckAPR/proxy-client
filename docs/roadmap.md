@@ -15,7 +15,7 @@
 | Маршруты | Домены: suffix/full/keyword/regexp, bypass LAN/RU, `proxy_domains` |
 | DNS | Встроенный кэш, DoT/DoH без отката в открытый DNS; split DNS не реализован |
 | Split tunneling | Android per-app; Windows per-app отсутствует |
-| Kill switch | TUN не откатывается в direct; полный Windows kill switch через WFP ещё не реализован |
+| Kill switch | TUN не откатывается в direct; Windows WFP kill switch (admin, динамическая сессия) блокирует новые ALE-подключения, разрешая Vela, loopback, TUN, DHCP и ICMPv6 NDP; уже установленные потоки не разрываются |
 | Подписки | Ссылки, base64, простой JSON; нет Clash YAML, групп и цепочек |
 | Обновления | `mandatory`/`min_version`/`changelog`; Windows auto-update проверен end-to-end |
 | UI | Мобильная вёрстка 320–412 px, QR, app picker, анимации |
@@ -28,6 +28,7 @@
 - [x] VMess AEAD: заголовок, AES-128-GCM и ChaCha20-Poly1305 по полю `security`, TCP/WS/TLS и UDP (код и тесты KDF/заголовка/чанков); `none/zero` дают явную ошибку.
 - [x] DNS DoT/DoH с запретом fallback в открытый DNS; выбор режима в настройках.
 - [x] Kill switch в TUN: решение direct/proxy фиксируется до открытия соединения, `open_force` исключает повторный direct для TCP и DNS.
+- [x] Windows kill switch через WFP: sublayer с высоким приоритетом, block-all на `ALE_AUTH_CONNECT_V4/V6`, разрешения для Vela/loopback/TUN/DHCP/ICMPv6 NDP, обновление TUN-фильтра после переподключения, снятие при выходе. E2E проверяет блокировку без VPN, работу через TUN, обход по физическому маршруту, включение/выключение на ходу и очистку при `Stop-Process`.
 - [x] DNS-hardening: проверка ID/вопроса ответа, отбрасывание чужих UDP-датаграмм, защита кэша от поздних ответов.
 - [x] Надёжность обновления: changelog-диалог с fallback и логированием ошибок, второй запуск показывает уже открытое окно из трея, e2e изолирован через `VELA_DATA_DIR`.
 - [ ] Остальные пункты плана.
@@ -39,7 +40,7 @@
 - Подписанный release APK и версионированный exe.
 - UDP для Shadowsocks, Trojan и VLESS.
 - VMess (TCP/WS/TLS).
-- Windows per-app split через WFP и kill switch.
+- Windows kill switch через WFP (сделано); Windows per-app split через WFP — отдельный этап, нужен kernel callout-драйвер.
 - DNS DoH/DoT и защита от утечек.
 - Soak-тест, метрики, обновляемый changelog.
 

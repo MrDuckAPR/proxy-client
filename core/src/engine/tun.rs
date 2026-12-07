@@ -476,12 +476,19 @@ fn configure_windows_tun(
         .map_err(|e| format!("TUN IPv6: {e}"))?;
     }
 
+    // DNS задаём отдельно по семействам: fallback внутри wintun вызывает
+    // `netsh interface ipv4 add dns` для всех адресов, а IPv6-адрес там
+    // приводит к ошибке «Параметр задан неверно».
     adapter
-        .set_dns_servers(&[
-            IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
-            IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
-        ])
-        .map_err(|e| format!("TUN DNS: {e}"))?;
+        .set_dns_servers(&[IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))])
+        .map_err(|e| format!("TUN DNS IPv4: {e}"))?;
+    if ipv6 {
+        adapter
+            .set_dns_servers(&[IpAddr::V6(Ipv6Addr::new(
+                0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111,
+            ))])
+            .map_err(|e| format!("TUN DNS IPv6: {e}"))?;
+    }
 
     add_route(
         index,

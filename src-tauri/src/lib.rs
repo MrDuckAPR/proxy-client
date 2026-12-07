@@ -6,6 +6,9 @@ mod update;
 #[cfg(target_os = "android")]
 mod android;
 
+#[cfg(windows)]
+mod wfp;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 use state::*;
@@ -143,6 +146,10 @@ async fn import_subscription(app: &AppHandle, url: &str, known_id: Option<String
 fn snapshot(st: State<'_, AppState>) -> Value {
     let d = st.data.lock().unwrap();
     let pings = st.pings.lock().unwrap();
+    #[cfg(windows)]
+    let kill_switch_active = st.wfp.lock().unwrap().is_some();
+    #[cfg(not(windows))]
+    let kill_switch_active = false;
     let servers: Vec<Value> = d
         .servers
         .iter()
@@ -161,10 +168,34 @@ fn snapshot(st: State<'_, AppState>) -> Value {
         "selected": d.selected,
         "settings": d.settings,
         "status": *st.status.lock().unwrap(),
+        "kill_switch_active": kill_switch_active,
         "version": env!("CARGO_PKG_VERSION"),
         "core_version": sys::CORE_VERSION,
         "platform": std::env::consts::OS,
     })
+}
+
+/// Включить/выключить WFP kill switch. Ошибка возвращается в UI: настройка
+/// не должна выглядеть включённой, если фильтры не встали.
+#[cfg(windows)]
+fn set_wfp_enabled(app: &AppHandle, st: &AppState, enable: bool) -> Result<(), String> {
+    let mut guard = st.wfp.lock().unwrap();
+    if enable {
+        if guard.is_none() {
+            *guard = Some(wfp::KillSwitch::enable()?);
+            drop(guard);
+            push_log(
+                app,
+                st,
+                "Kill switch WFP: включён (разрешены Vela, loopback, TUN, DHCP и NDP)",
+            );
+        }
+    } else if let Some(ks) = guard.take() {
+        drop(ks);
+        drop(guard);
+        push_log(app, st, "Kill switch WFP: выключен");
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -302,6 +333,18 @@ async fn set_settings(app: AppHandle, mut settings: Settings) -> Result<(), Stri
         settings.mode = vpn_core::Mode::Proxy;
     }
     settings.validate()?;
+    let old_kill_switch = {
+        let st = app.state::<AppState>();
+        let value = st.data.lock().unwrap().settings.kill_switch;
+        value
+    };
+    // Сначала применяем WFP, потом сохраняем настройку: если нет прав
+    // администратора, UI не должен показывать включённый kill switch.
+    #[cfg(windows)]
+    if old_kill_switch != settings.kill_switch {
+        let st = app.state::<AppState>();
+        set_wfp_enabled(&app, &st, settings.kill_switch)?;
+    }
     let autostart_changed = {
         let st = app.state::<AppState>();
         let mut d = st.data.lock().unwrap();
@@ -417,6 +460,12 @@ fn quit(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         runner::disconnect(&app).await;
+        #[cfg(windows)]
+        {
+            let st = app.state::<AppState>();
+            let ks = st.wfp.lock().unwrap().take();
+            drop(ks);
+        }
         app.exit(0);
     });
 }
@@ -484,6 +533,19 @@ pub fn run() {
             // который был до Vela. Чужой прокси не трогаем.
             sys::recover_system_proxy(&dir);
             app.manage(AppState::new(dir));
+            #[cfg(windows)]
+            {
+                let st = app.state::<AppState>();
+                if st.data.lock().unwrap().settings.kill_switch {
+                    if let Err(e) = set_wfp_enabled(app.handle(), &st, true) {
+                        push_log(
+                            app.handle(),
+                            &st,
+                            format!("Kill switch WFP не включён: {e}"),
+                        );
+                    }
+                }
+            }
             #[cfg(target_os = "android")]
             android::set_app(app.handle().clone());
             build_tray(app.handle())?;
@@ -564,5 +626,15 @@ let handle = app.handle().clone();
         .build(tauri::generate_context!())
         .expect("ошибка запуска приложения");
 
-    app.run(|_app, _event| {});
+    app.run(|_app, _event| {
+        // Динамическая WFP-сессия и так исчезнет вместе с процессом, но при
+        // штатном выходе снимаем фильтры сразу, не оставляя окно блокировки.
+        #[cfg(windows)]
+        if let tauri::RunEvent::Exit = _event {
+            if let Some(st) = _app.try_state::<AppState>() {
+                let ks = st.wfp.lock().unwrap().take();
+                drop(ks);
+            }
+        }
+    });
 }

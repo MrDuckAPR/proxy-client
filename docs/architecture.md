@@ -19,7 +19,8 @@ HTTP / SOCKS5 / VLESS / Trojan / Shadowsocks → интернет
 
 ```
 UI → Rust shell → Wintun TUN → netstack-smoltcp → routing → outbound
-                 └→ sys.rs: системный прокси Windows, автозапуск
+                 ├→ sys.rs: системный прокси Windows, автозапуск
+                 └→ wfp.rs: kill switch (ALE_AUTH_CONNECT V4/V6)
 ```
 
 TUN на Windows реализован через Wintun и требует запуска от имени
@@ -29,7 +30,28 @@ TUN на Windows реализован через Wintun и требует зап
 Адрес прокси резолвится до установки маршрутов и закрепляется на время сессии.
 LAN-подсети остаются прямыми за счёт более специфичных маршрутов — это
 маршрутный split tunneling. Per-app split tunneling на Windows потребует
-отдельного слоя WFP (см. P2).
+отдельного kernel WFP callout-драйвера: user-mode фильтры не умеют
+перенаправлять выбранные приложения в TUN.
+
+### Windows kill switch (WFP)
+
+- `wfp.rs` открывает динамическую WFP-сессию и создаёт приватный sublayer с
+  весом `0xFFFF`, чтобы вердикт был выше MPSSVC.
+- На `FWPM_LAYER_ALE_AUTH_CONNECT_V4/V6` ставится block-all с весом 1 и
+  permit-фильтры с большим весом: текущий exe Vela, loopback
+  (`FWP_CONDITION_FLAG_IS_LOOPBACK`), интерфейс Wintun по LUID, DHCP и
+  ICMPv6 NDP (router/neighbor solicitation/advertisement).
+- TUN-адаптер пересоздаётся при каждом подключении, поэтому permit по
+  `IP_LOCAL_INTERFACE` обновляется после `start_tun_windows`.
+- Динамическая сессия — сознательный fail-open: при штатном выходе фильтры
+  снимаются явно, при `Stop-Process`/падении Windows удаляет их вместе с
+  сессией, и интернет возвращается. Это защищает от «кирпича» без сети.
+- Ограничение: фильтры проверяют новые ALE-потоки. Соединения, установленные
+  до включения kill switch, не разрываются. Слой `ALE_FLOW_ESTABLISHED` для
+  block/permit не предназначен — документация Microsoft предписывает
+  использовать его только callout-драйверам для трекинга состояния.
+- ICMP echo и raw-сокеты не входят в ALE-модель и могут обходить блокировку;
+  для per-app split нужен kernel callout.
 
 ## 2. Из чего состоит код
 
@@ -46,6 +68,7 @@ LAN-подсети остаются прямыми за счёт более сп
 | Замер | `probe.rs` | Задержка серверов |
 | Tauri shell | `src-tauri/src/lib.rs`, `state.rs`, `runner.rs` | Команды UI, состояние, подключение/отключение, хранение |
 | Windows | `src-tauri/src/sys.rs` | Системный прокси WinINet, восстановление, автозапуск |
+| WFP kill switch | `src-tauri/src/wfp.rs` | Динамическая WFP-сессия, block-all на ALE_AUTH_CONNECT, permit для Vela/loopback/TUN/DHCP/NDP |
 | Android JNI | `src-tauri/src/android.rs` | Мост Rust ↔ Kotlin: запуск сервиса, поллер статуса, TUN handle, установка APK |
 | Kotlin | `gen/android/.../ProxyVpnService.kt`, `VpnBridge.kt`, `VpnNative.kt`, `VpnStatus.kt` | Разрешение VPN, foreground-сервис в `:vpn`, TUN fd, общий файл статуса |
 | Обновления | `src-tauri/src/update.rs` | `update.json`, SHA256, загрузка APK/exe, установка |
@@ -195,6 +218,15 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
   для always-on есть; системный always-on включается в настройках Android.
 - Windows TUN при аварийном завершении оставляет маршруты в мёртвый адаптер —
   это fail-closed, но требует повторного запуска от администратора.
+- Windows WFP kill switch требует прав администратора. Без них настройка
+  сохраняется, но UI предупреждает, что фильтры не активны; `snapshot` отдаёт
+  `kill_switch_active`, чтобы это было видно.
+- WFP-фильтры динамические: при падении Vela они исчезают, поэтому kill switch
+  не оставляет пользователя без сети. Обратная сторона — защита не переживает
+  аварийное завершение процесса.
+- Уже установленные до включения kill switch соединения не разрываются;
+  ICMP echo и raw-сокеты не покрываются ALE-блокировкой. Per-app split на
+  Windows не реализован и требует kernel callout-драйвера.
 - Для чувствительных данных нужен release-билд и включённый kill switch.
 
 ## 6. План
@@ -216,7 +248,8 @@ WebView (WebView2 на Windows, Android WebView). Переписать UI на e
       В TUN-пути решение direct/proxy принимается один раз с учётом kill switch, а соединение
       открывается через `open_force`, поэтому повторная проверка direct-правил не может увести
       трафик напрямую. DNS/DoT/DoH также идут только через прокси.
-- [ ] Windows kill switch через WFP: блокировка при остановленном ядре требует админ-стенда.
+- [x] Windows kill switch через WFP: block-all на `ALE_AUTH_CONNECT`, permit для Vela/loopback/TUN/DHCP/NDP, динамическая сессия, очистка при выходе и аварии; e2e на админ-стенде пройден.
+- [ ] Windows per-app split tunneling: нужен kernel WFP callout-драйвер.
 - [x] Раздельное туннелирование по приложениям Android: `addAllowedApplication` /
       `addDisallowedApplication` + выбор пакетов в UI.
 - [x] SNI-сниффинг TLS ClientHello для роутинга по домену без нашего DNS (устойчивость к DoH).

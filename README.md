@@ -8,7 +8,7 @@
 
 ## Что уже работает
 
-- **Windows:** локальный mixed-прокси (SOCKS5 + HTTP CONNECT) и системный прокси Windows для текущего пользователя. Окно сворачивается в трей, повторный запуск показывает уже открытую копию.
+- **Windows:** локальный mixed-прокси (SOCKS5 + HTTP CONNECT), системный прокси Windows для текущего пользователя и kill switch на Windows Filtering Platform. WFP блокирует новые исходящие подключения, кроме самого Vela, loopback, интерфейса Wintun, DHCP и ICMPv6 NDP; фильтры живут в динамической сессии и исчезают при аварийном завершении процесса. Нужны права администратора. Окно сворачивается в трей, повторный запуск показывает уже открытую копию.
 - **Android:** настоящий `VpnService` + TUN. Трафик приложений заворачивается в VPN, TCP идёт через выбранный сервер или напрямую по правилам, DNS — через прокси (для direct-доменов — напрямую; есть DoT/DoH без отката в открытый DNS), ответы кэшируются для маршрутизации по домену. IPv4 и IPv6. VPN живёт в отдельном процессе `:vpn` и не отключается при свайпе приложения из недавних; UI после закрытия открывается заново без серого экрана.
 - **Протоколы:** VLESS (TCP/TLS/WebSocket + UDP), VMess (AEAD, TCP/WebSocket/TLS, AES-128-GCM и ChaCha20-Poly1305, UDP), Trojan (TLS/WebSocket + UDP), Shadowsocks (AEAD + UDP), SOCKS5 (TCP/UDP), HTTP/HTTPS.
 - **Импорт:** ссылки `vless://`, `vmess://`, `trojan://`, `ss://`, `socks5://`, `http(s)://`, подписки, JSON с outbound-ами, ручной ввод адреса/порта/логина.
@@ -25,7 +25,8 @@
 
 - Reality, Vision/XTLS, Hysteria2, TUIC, gRPC, HTTP/2, HTTPUpgrade.
 - UDP через HTTP-прокси. QUIC/UDP-приложения могут отваливаться при нестабильном netstack.
-- Windows per-app split tunneling (WFP) и полный kill switch на Windows.
+- Windows per-app split tunneling: нужен kernel WFP callout-драйвер, user-mode фильтров недостаточно.
+- Windows kill switch не разрывает уже установленные до его включения соединения: фильтры стоят на `ALE_AUTH_CONNECT` и проверяют новые потоки. ICMP echo и raw-сокеты им не покрываются.
 - Маршрутизация по доменам на Android опирается на DNS-кэш: приложения с собственным DoH/DoT могут обойти правила.
 
 ## Сборка Windows
@@ -37,6 +38,11 @@ cargo build --release --features custom-protocol
 ```
 
 Результат: `target\release\proxy-client.exe`. Можно запускать `run.bat`.
+
+Для TUN и Windows kill switch запускайте exe от имени администратора. Если
+`Kill switch` включён в настройках, WFP-фильтры ставятся при старте; без прав
+администратора настройка останется включённой, но UI покажет предупреждение,
+что защита не активна.
 
 ## Сборка Android APK
 

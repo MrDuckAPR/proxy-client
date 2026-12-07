@@ -36,7 +36,7 @@ const ICON = {
 
 const S = {
   servers: [], subscriptions: [], selected: null, settings: {}, platform: '',
-  status: { state: 'disconnected', message: '' },
+  status: { state: 'disconnected', message: '' }, killSwitchActive: false,
   filter: 'all', sortPing: false, tab: 'servers', pending: false,
   connectedAt: 0, traffic: { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 },
   apps: null, reconnecting: false, update: null, updateDismissed: false,
@@ -108,6 +108,7 @@ async function refresh() {
   Object.assign(S, {
     servers: d.servers, subscriptions: d.subscriptions, selected: d.selected,
     settings: d.settings, status: d.status, platform: d.platform || '',
+    killSwitchActive: !!d.kill_switch_active,
   });
   $('#ver').textContent = `v${d.version} · ${d.core_version}`;
   applyPlatform();
@@ -303,7 +304,7 @@ const SETTINGS_SCHEMA = [
     { k: 'dns_mode', t: 'select', label: 'DNS', opts: [['auto', 'Авто'], ['dot', 'DoT (шифрованный)'], ['doh', 'DoH (шифрованный)']], hint: 'DoT и DoH не откатываются в открытый DNS: при ошибке приложение просто не получит ответ.' },
     { k: 'dns_server', t: 'text', label: 'DNS-сервер', hint: 'DoT: адрес:порт. DoH: https:// URL. Пусто — Cloudflare.' },
     { k: 'dns_bootstrap', t: 'text', label: 'Bootstrap IP для DoH', hint: 'IP, к которому подключаться за DoH-сервером, чтобы не резолвить его через себя. Пусто — автоматически для Cloudflare, Google и Quad9; для другого сервера укажите IP вручную.' },
-    { k: 'kill_switch', t: 'switch', label: 'Kill switch', hint: 'Не откатываться в direct при падении VPN/DNS. Полный kill switch на Android требует включить system Always-on VPN + «Block connections without VPN».' },
+    { k: 'kill_switch', t: 'switch', label: 'Kill switch', hint: 'Windows: WFP блокирует новые подключения, кроме Vela, loopback, TUN и служебных DHCP/NDP (нужен администратор). Уже открытые соединения не разрываются. Android: не откатываться в direct при падении VPN/DNS; полный kill switch требует system Always-on VPN + «Block connections without VPN».' },
     { k: 'auto_select_best', t: 'switch', label: 'Выбирать самый быстрый сервер', hint: 'Health-check перед подключением, автоматический выбор минимальной TCP-задержки.' },
   ] },
   { title: 'Маршруты', items: [
@@ -365,8 +366,12 @@ function buildSettings() {
       }
       const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps';
       const wide = stack || it.t === 'number' || it.t === 'select';
+      let hint = it.hint;
+      if (it.k === 'kill_switch' && S.platform === 'windows' && v && !S.killSwitchActive) {
+        hint = 'WFP-фильтры не активны: запустите Vela от имени администратора, иначе kill switch не защищает. ' + hint;
+      }
       grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') + (wide ? ' wide' : '') },
-        el('label', { for: id }, it.label), stack ? null : ctl, it.hint ? el('p', { class: 'hint', id: it.t === 'button' ? 'update-status' : null }, it.hint) : null, stack ? ctl : null));
+        el('label', { for: id }, it.label), stack ? null : ctl, hint ? el('p', { class: 'hint', id: it.t === 'button' ? 'update-status' : null }, hint) : null, stack ? ctl : null));
     }
     root.append(grp);
   }

@@ -72,6 +72,10 @@ pub struct AppState {
     pub logs: Mutex<VecDeque<String>>,
     pub run: tokio::sync::Mutex<Option<Running>>,
     pub generation: AtomicU64,
+    /// Активный WFP kill switch (Windows). На Android аналогом управляет
+    /// VpnService, поэтому поле существует только под Windows.
+    #[cfg(windows)]
+    pub wfp: Mutex<Option<crate::wfp::KillSwitch>>,
 }
 
 impl AppState {
@@ -121,6 +125,8 @@ impl AppState {
             logs: Mutex::new(VecDeque::new()),
             run: tokio::sync::Mutex::new(None),
             generation: AtomicU64::new(0),
+            #[cfg(windows)]
+            wfp: Mutex::new(None),
         }
     }
 

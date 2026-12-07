@@ -145,6 +145,22 @@ async fn start(
         #[cfg(windows)]
         {
             let tun = engine::start_tun_windows(server.clone(), settings.clone(), log.clone()).await?;
+            // Wintun пересоздаёт адаптер, поэтому permit-фильтр по LUID
+            // обновляем после каждого подключения, пока идёт WFP-проверка.
+            let (wfp_on, wfp_result) = {
+                let mut guard = st.wfp.lock().unwrap();
+                match guard.as_mut() {
+                    Some(ks) => (true, ks.set_tun_interface()),
+                    None => (false, Ok(())),
+                }
+            };
+            if let Err(e) = wfp_result {
+                tun.stop().await;
+                return Err(e);
+            }
+            if wfp_on {
+                push_log(app, st, "Kill switch WFP: разрешён трафик через TUN");
+            }
             stats = tun.stats.clone();
             running_engine = RunningEngine::Tun(tun);
         }
