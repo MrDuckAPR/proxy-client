@@ -66,6 +66,15 @@
         </div>
       </div>
 
+      <button id="hero-help" class="hero-help" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
+          <path d="M10 10.2h.01M10 12h4M12 16v.01" />
+        </svg>
+        <span>Как подключиться?</span>
+      </button>
+
       <div id="error-box" class="error-box" hidden>
         <pre id="error-text"></pre>
         <p id="error-hint" class="muted small"></p>
@@ -247,6 +256,26 @@
   </div>
   <div class="dlg-actions">
     <button type="button" id="mode-close" class="btn primary">Понятно</button>
+  </div>
+</dialog>
+
+<dialog id="help-dlg" class="dlg help-dlg" tabindex="-1" aria-labelledby="help-title">
+  <div class="dlg-head">
+    <span class="dlg-icon" aria-hidden="true">?</span>
+    <div>
+      <h2 id="help-title">Как пользоваться Vela</h2>
+      <p class="muted small">Пошагово: добавьте сервер, включите защиту, проверьте.</p>
+    </div>
+  </div>
+  <ol class="steps">
+    <li>Добавьте сервер: вкладка «Серверы» — вставьте ссылку или подписку, QR-код или введите данные вручную.</li>
+    <li>Выберите режим: <b>«Весь ПК»</b> — обычный VPN. <b>«Системный»</b> — без прав администратора. <b>«Только порт»</b> — для браузера или программы с ручным прокси. Не знаете, что выбрать? Откройте «Что выбрать?».</li>
+    <li>Нажмите большую кнопку питания. Android: подтвердите разрешение VPN. Windows: запустите exe от имени администратора — без прав он не сможет включить защиту.</li>
+    <li>Готово: состояние «Защищено», трафик идёт через сервер. Выключить можно той же кнопкой.</li>
+    <li>Не работает: вкладка «Журнал» → «Скопировать ошибку» — подсказка появится под кнопкой питания.</li>
+  </ol>
+  <div class="dlg-actions">
+    <button type="button" id="help-close" class="btn primary">Понятно</button>
   </div>
 </dialog>
 

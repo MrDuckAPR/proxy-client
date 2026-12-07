@@ -860,6 +860,14 @@ $('#power').addEventListener('click', async () => {
       cancelRetry();
       await invoke('disconnect');
     } else {
+      // Пользователь нажал «вкл» без сервера — не отправляем в никуда,
+      // а сразу даём понятную инструкцию вместо технической ошибки.
+      if (!S.servers.length) {
+        S.wantConnected = false;
+        cancelRetry();
+        openDialog(helpDlg);
+        return;
+      }
       S.wantConnected = true;
       S.retryDelay = 3000;
       S.retryCount = 0;
@@ -960,6 +968,14 @@ const modeDlg = $('#mode-dlg');
 $('#mode-help').addEventListener('click', () => openDialog(modeDlg));
 $('#mode-close').addEventListener('click', () => closeDialog(modeDlg));
 [modeDlg, qrDlg].forEach((d) => d.addEventListener('click', (e) => {
+  if (e.target === d) closeDialog(d);
+}));
+
+// ───── справка: как подключиться ─────
+const helpDlg = $('#help-dlg');
+$('#hero-help').addEventListener('click', () => openDialog(helpDlg));
+$('#help-close').addEventListener('click', () => closeDialog(helpDlg));
+[helpDlg, modeDlg, qrDlg].forEach((d) => d.addEventListener('click', (e) => {
   if (e.target === d) closeDialog(d);
 }));
 

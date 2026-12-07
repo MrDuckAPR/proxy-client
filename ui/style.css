@@ -149,6 +149,18 @@ body[data-state="error"] .power-icon { stroke: var(--bad); }
 body[data-state="connected"] .state h1 { color: var(--live); }
 body[data-state="error"] .state h1 { color: var(--bad); }
 
+.hero-help {
+  display: inline-flex; align-items: center; gap: 8px; align-self: center;
+  background: color-mix(in srgb, var(--raised) 55%, transparent);
+  border: 1px solid var(--line); border-radius: 999px;
+  padding: 8px 14px; color: var(--muted);
+  font: 600 12.5px/1 var(--font);
+  transition: color .2s, border-color .2s, background .2s;
+}
+.hero-help:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--raised) 82%, transparent); }
+.hero-help svg { width: 13px; height: 13px; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+@media (prefers-reduced-motion: reduce) { .hero-help { transition: none; } }
+
 .error-box { width: 100%; background: color-mix(in srgb, var(--bad) 9%, var(--raised)); border: 1px solid color-mix(in srgb, var(--bad) 32%, var(--line)); border-radius: 12px; padding: 10px 12px; }
 .error-box pre { margin: 0 0 5px; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono); max-height: 130px; overflow: auto; }
 .link { background: none; border: 0; padding: 0; color: var(--accent); font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; }
