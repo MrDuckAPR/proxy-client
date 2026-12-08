@@ -46,6 +46,53 @@ const S = {
   soundOn: localStorage.getItem('vela-sound') !== 'off',
 };
 
+// ───────── светлая / тёмная тема ─────────
+const THEME_MODES = ['system', 'light', 'dark'];
+const THEME_LABELS = { system: 'Системная', light: 'Светлая', dark: 'Тёмная' };
+const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+const reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+
+function currentThemeMode() {
+  const saved = localStorage.getItem('vela-theme-mode');
+  return THEME_MODES.includes(saved) ? saved : 'system';
+}
+function resolvedTheme(mode = currentThemeMode()) {
+  if (mode === 'light' || mode === 'dark') return mode;
+  return themeMedia && themeMedia.matches ? 'dark' : 'light';
+}
+function syncMetaTheme() {
+  const meta = $('#meta-theme');
+  if (!meta) return;
+  const css = getComputedStyle(document.body);
+  const color = (css.getPropertyValue('--m3-surface') || css.getPropertyValue('--ink') || '').trim();
+  if (color) meta.setAttribute('content', color);
+}
+function withViewTransition(change) {
+  if (!document.startViewTransition || reduceMotion.matches) {
+    change();
+    return;
+  }
+  try { document.startViewTransition(change); } catch (_) { change(); }
+}
+function applyTheme(mode, save = true) {
+  if (!THEME_MODES.includes(mode)) mode = 'system';
+  const next = resolvedTheme(mode);
+  const changed = document.body.dataset.theme !== next;
+  const commit = () => { document.body.dataset.theme = next; };
+  if (changed) withViewTransition(commit); else commit();
+  if (save) localStorage.setItem('vela-theme-mode', mode);
+  $$('.m3-seg [data-theme-mode]').forEach((b) => {
+    b.setAttribute('aria-checked', String(b.dataset.themeMode === mode));
+  });
+  syncMetaTheme();
+}
+if (themeMedia && themeMedia.addEventListener) {
+  themeMedia.addEventListener('change', () => {
+    if (currentThemeMode() === 'system') applyTheme('system', false);
+  });
+}
+applyTheme(currentThemeMode(), false);
+
 // ───────── акцентная тема ─────────
 const ACCENTS = ['teal', 'amber', 'violet', 'mono'];
 const ACCENT_LABELS = { teal: 'Бирюза', amber: 'Янтарь', violet: 'Неон', mono: 'Монохром' };
@@ -59,10 +106,13 @@ function renderThemeLabels() {
 }
 function applyAccent(name, save = true) {
   if (!ACCENTS.includes(name)) name = 'mono';
-  document.body.dataset.accent = name;
+  const changed = document.body.dataset.accent !== name;
+  const commit = () => { document.body.dataset.accent = name; };
+  if (changed) withViewTransition(commit); else commit();
   if (save) localStorage.setItem('vela-accent', name);
   $$('.theme-card').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.accent === name)));
   renderThemeLabels();
+  syncMetaTheme();
 }
 applyAccent(currentAccent(), false);
 function bindAccentPicker(root) {
@@ -72,18 +122,21 @@ function bindAccentPicker(root) {
 // ───────── стиль оформления ─────────
 const SKINS = ['neumorph', 'normal', 'pixel'];
 const SKIN_LABELS = { neumorph: 'Неоморфизм', normal: 'Обычный', pixel: 'Pixel' };
-const SKIN_HINTS = { neumorph: 'Мягкие тени', normal: 'Плоский', pixel: 'Material You' };
+const SKIN_HINTS = { neumorph: 'Мягкие тени', normal: 'Плоский', pixel: 'Material 3' };
 function currentSkin() {
   const saved = localStorage.getItem('vela-skin');
-  return SKINS.includes(saved) ? saved : 'neumorph';
+  return SKINS.includes(saved) ? saved : 'pixel';
 }
 function applySkin(name, save = true) {
-  if (!SKINS.includes(name)) name = 'neumorph';
-  document.body.dataset.skin = name;
+  if (!SKINS.includes(name)) name = 'pixel';
+  const changed = document.body.dataset.skin !== name;
+  const commit = () => { document.body.dataset.skin = name; };
+  if (changed) withViewTransition(commit); else commit();
   if (save) localStorage.setItem('vela-skin', name);
   $$('.skin-card').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.skinOption === name));
   });
+  syncMetaTheme();
 }
 function skinCard(name) {
   return el('button', {
@@ -140,7 +193,12 @@ function toast(text, err = false) {
   }, err ? 7000 : 3500);
 }
 function openDialog(d) {
+  if (d && d._closeTimer) {
+    clearTimeout(d._closeTimer);
+    d._closeTimer = null;
+  }
   if (!d) return false;
+  d.classList.remove('closing');
   if (!d.open) {
     if (d.showModal) {
       try {
@@ -165,9 +223,16 @@ function openDialog(d) {
   return !!d.open;
 }
 function closeDialog(d) {
-  if (!d) return;
-  if (d.close && d.open) d.close();
-  else d.removeAttribute('open');
+  if (!d || !d.open || d._closeTimer) return;
+  const finish = () => {
+    d._closeTimer = null;
+    d.classList.remove('closing');
+    if (d.close && d.open) d.close();
+    else d.removeAttribute('open');
+  };
+  if (reduceMotion.matches) { finish(); return; }
+  d.classList.add('closing');
+  d._closeTimer = setTimeout(finish, 190);
 }
 async function copy(text, ok = 'Скопировано') {
   try { await navigator.clipboard.writeText(text); toast(ok); }
@@ -473,8 +538,9 @@ const SETTINGS_SCHEMA = [
     { k: 'split_apps', t: 'apps', label: 'Приложения', hint: 'Отметьте приложения. Изменения вступят после переподключения.', androidOnly: true },
   ] },
   { title: 'Оформление', items: [
-    { k: 'skin', t: 'skin', label: 'Стиль оформления', hint: 'Неоморфизм — мягкие объёмные поверхности, «Обычный» — плоские панели и кнопки, Pixel — крупные скругления и акцентные кнопки в стиле Material You. Применяется сразу, на VPN не влияет.' },
-    { k: 'accent', t: 'theme', label: 'Тема оформления', hint: 'Акцентный цвет кнопок, вкладок и кольца подключения. Открывается панель с превью тем. На VPN не влияет.' },
+    { k: 'appearance', t: 'segmented', label: 'Тема приложения', opts: [['system', 'Системная'], ['light', 'Светлая'], ['dark', 'Тёмная']], hint: 'Системная следует настройке Windows или Android. Светлая и тёмная применяются сразу; на VPN не влияют.' },
+    { k: 'skin', t: 'skin', label: 'Стиль оформления', hint: 'Pixel — основная тема в духе Material 3 Expressive: динамический цвет, крупные формы и мягкие анимации. «Обычный» — сдержанные плоские панели, «Неоморфизм» — мягкие объёмные поверхности. Применяется сразу, на VPN не влияет.' },
+    { k: 'accent', t: 'theme', label: 'Акцентный цвет', hint: 'Динамическая палитра Material You для кнопок, вкладок, переключателей и кольца подключения. Открывается панель с превью. На VPN не влияет.' },
     { k: 'festive', t: 'switch', label: 'Новогоднее оформление', hint: 'Снег, гирлянда и мягкие праздничные акценты. На VPN не влияет.' },
   ] },
   { title: 'Обновления', items: [
@@ -504,7 +570,7 @@ function buildSettings() {
       if (it.androidOnly && S.platform !== 'android') continue;
       const id = 'set-' + it.k;
       let ctl;
-      const v = S.settings[it.k];
+      const v = it.t === 'segmented' ? currentThemeMode() : S.settings[it.k];
       if (it.t === 'button') {
         ctl = el('button', { type: 'button', class: 'btn', id },
           it.k === 'update' ? svg('refresh-cw') : null, it.button || 'Выполнить');
@@ -527,6 +593,16 @@ function buildSettings() {
       } else if (it.t === 'apps') {
         ctl = el('div', { class: 'app-picker', id });
         renderAppPicker(ctl, it.k, v || []);
+      } else if (it.t === 'segmented') {
+        ctl = el('div', { class: 'm3-seg', id, role: 'radiogroup', 'aria-label': it.label },
+          it.opts.map(([val, name]) => el('button', {
+            type: 'button', role: 'radio', 'data-theme-mode': val,
+            'aria-checked': String(val === v),
+          }, name)));
+        ctl.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-theme-mode]');
+          if (b) applyTheme(b.dataset.themeMode);
+        });
       } else if (it.t === 'skin') {
         ctl = el('div', { class: 'skin-picker', id, role: 'radiogroup', 'aria-label': it.label });
         mountSkinPicker(ctl);
@@ -537,15 +613,15 @@ function buildSettings() {
           svg('chevron-right'));
         ctl.addEventListener('click', () => openDialog($('#theme-dlg')));
       }
-      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps' || it.t === 'skin';
+      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps' || it.t === 'skin' || it.t === 'segmented';
       const wide = stack || it.t === 'number' || it.t === 'select' || it.t === 'theme';
       let hint = it.hint;
       if (it.k === 'kill_switch' && S.platform === 'windows' && v && !S.killSwitchActive) {
         hint = 'WFP-фильтры не активны: запустите Vela от имени администратора, иначе kill switch не защищает. ' + hint;
       }
-      // У выбора стиля карточки идут сразу под заголовком, подсказка — под ними.
-      const ctlBeforeHint = it.t === 'skin' || !stack;
-      const ctlAfterHint = it.t !== 'skin' && stack;
+      // У выбора стиля и темы контрол идёт сразу под заголовком, подсказка — под ним.
+      const ctlBeforeHint = it.t === 'skin' || it.t === 'segmented' || !stack;
+      const ctlAfterHint = it.t !== 'skin' && it.t !== 'segmented' && stack;
       grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') + (wide ? ' wide' : '') },
         el('label', { for: id }, it.label),
         ctlBeforeHint ? ctl : null,
@@ -950,8 +1026,18 @@ function setTab(name) {
   for (const t of ['servers', 'log', 'settings']) $('#tab-' + t).hidden = t !== name;
   const active = $(`.tabs [data-tab="${name}"]`);
   const ind = $('#tab-ind');
-  ind.style.left = active.offsetLeft + 'px';
-  ind.style.width = active.offsetWidth + 'px';
+  if (ind && active) {
+    ind.style.left = active.offsetLeft + 'px';
+    ind.style.width = active.offsetWidth + 'px';
+  }
+  const panel = $('#tab-' + name);
+  if (panel) {
+    panel.classList.remove('m3-panel-in');
+    void panel.offsetWidth;
+    panel.classList.add('m3-panel-in');
+  }
+  const fab = $('#fab');
+  if (fab) fab.classList.toggle('is-hidden', name !== 'servers');
   if (name === 'log') { const b = $('#log'); b.scrollTop = b.scrollHeight; }
 }
 
@@ -1197,6 +1283,8 @@ async function saveManual() {
   } catch (e) { fail(msg(e)); }
 }
 $('#manual').addEventListener('click', openManual);
+const fab = $('#fab');
+if (fab) fab.addEventListener('click', () => { setTab('servers'); openManual(); });
 $('#m-cancel').addEventListener('click', closeManual);
 $('#m-save').addEventListener('click', saveManual);
 dlg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName !== 'SELECT') { e.preventDefault(); saveManual(); } });
@@ -1599,3 +1687,30 @@ $('#changelog-ok').addEventListener('click', () => closeDialog($('#changelog-dlg
 $('#changelog-dlg').addEventListener('click', (e) => {
   if (e.target === e.currentTarget) closeDialog(e.currentTarget);
 });
+
+// ───────── ripple и тактильный отклик ─────────
+const RIPPLE_SELECTOR = [
+  '.btn', '.icon-btn', '.chip', '.chip-btn', '.tabs button', '.theme-card',
+  '.skin-card', '.m3-seg button', '.hero-help', '.fab', '.dlg-x', '.pass-eye',
+  '.row', '.del', '.apply', '.theme-open-btn',
+].join(', ');
+document.addEventListener('pointerdown', (e) => {
+  const target = e.target.closest(RIPPLE_SELECTOR);
+  if (!target || target.disabled || target.getAttribute('aria-disabled') === 'true') return;
+  if (navigator.vibrate && window.matchMedia('(pointer: coarse)').matches) {
+    try { navigator.vibrate(6); } catch (_) {}
+  }
+  if (reduceMotion.matches || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const rect = target.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  target.classList.add('ripple-host');
+  target.querySelectorAll(':scope > .ripple').forEach((n) => n.remove());
+  const size = Math.max(rect.width, rect.height) * 1.6;
+  const dot = document.createElement('span');
+  dot.className = 'ripple';
+  dot.style.width = dot.style.height = size + 'px';
+  dot.style.left = (e.clientX - rect.left - size / 2) + 'px';
+  dot.style.top = (e.clientY - rect.top - size / 2) + 'px';
+  target.append(dot);
+  setTimeout(() => dot.remove(), 620);
+}, { passive: true });

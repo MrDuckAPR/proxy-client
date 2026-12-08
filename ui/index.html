@@ -3,20 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#141517">
+<meta name="theme-color" id="meta-theme" content="#141517">
 <title>Vela</title>
 <link rel="icon" type="image/png" href="logo-mark.png">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="festive.css">
 </head>
-<body data-state="disconnected" data-accent="mono" data-skin="neumorph">
+<body data-state="disconnected" data-accent="mono" data-skin="pixel" data-theme="dark">
 <script>
-  // Применяем сохранённый стиль до отрисовки интерфейса, без вспышки.
+  // Применяем сохранённые стиль, акцент и тему до отрисовки — без вспышки.
   try {
     var savedSkin = localStorage.getItem('vela-skin');
     if (savedSkin === 'neumorph' || savedSkin === 'normal' || savedSkin === 'pixel') {
       document.body.dataset.skin = savedSkin;
     }
+    var savedAccent = localStorage.getItem('vela-accent');
+    if (savedAccent === 'teal' || savedAccent === 'amber' || savedAccent === 'violet' || savedAccent === 'mono') {
+      document.body.dataset.accent = savedAccent;
+    }
+    var savedMode = localStorage.getItem('vela-theme-mode');
+    var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var dark = savedMode === 'dark' || ((!savedMode || savedMode === 'system') && systemDark);
+    document.body.dataset.theme = dark ? 'dark' : 'light';
   } catch (_) {}
 </script>
 <div class="aura" aria-hidden="true"></div>
@@ -438,6 +446,11 @@
     <span>Закрыть это окно или продолжить работу в старой версии нельзя: обновление обязательное.</span>
   </p>
 </dialog>
+
+<button id="fab" class="fab" type="button" aria-label="Добавить сервер">
+  <svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+  <span>Добавить</span>
+</button>
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="icons.js"></script>
