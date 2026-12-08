@@ -24,12 +24,12 @@
       </span>
     </div>
     <div class="top-actions">
+      <button id="theme-open" class="icon-btn" type="button" aria-label="Тема оформления" title="Тема оформления" aria-haspopup="dialog">
+        <svg class="icon" aria-hidden="true"><use href="#i-palette" /></svg>
+      </button>
       <button id="sound-toggle" class="icon-btn" type="button" aria-pressed="true" aria-label="Звук интерфейса" title="Звук интерфейса">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 9v6h4l5 4V5L8 9H4z"/>
-          <path class="wave" d="M16.5 8.5a5 5 0 0 1 0 7"/>
-          <path class="mute" d="M17 9l5 6M22 9l-5 6"/>
-        </svg>
+        <svg class="icon snd-on" aria-hidden="true"><use href="#i-volume-2" /></svg>
+        <svg class="icon snd-off" aria-hidden="true"><use href="#i-volume-x" /></svg>
       </button>
       <span id="conn-pill" class="conn-pill" data-state="disconnected">
         <i aria-hidden="true"></i><span id="pill-text">Отключено</span>
@@ -39,8 +39,8 @@
   </header>
 
   <div id="offline-banner" class="offline-banner" role="status" hidden>
-    <span>Нет сети: VPN не сможет подключиться к серверу.</span>
-    <button id="offline-game" class="btn ghost tiny" type="button">Скучно? Играть</button>
+    <span class="inline-note"><svg class="icon" aria-hidden="true"><use href="#i-wifi-off" /></svg>Нет сети: VPN не сможет подключиться к серверу.</span>
+    <button id="offline-game" class="btn ghost tiny" type="button"><svg class="icon" aria-hidden="true"><use href="#i-gamepad-2" /></svg>Скучно? Играть</button>
   </div>
 
   <div class="app">
@@ -56,8 +56,7 @@
             <circle class="ring-arc" cx="110" cy="110" r="98" pathLength="100"/>
           </svg>
           <svg class="power-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 3v8.5" />
-            <path d="M6.6 6.9a7.5 7.5 0 1 0 10.8 0" />
+            <use href="#i-power" />
           </svg>
         </button>
 
@@ -68,11 +67,7 @@
       </div>
 
       <button id="hero-help" class="hero-help" type="button">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" />
-          <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
-          <path d="M10 10.2h.01M10 12h4M12 16v.01" />
-        </svg>
+        <svg class="icon" aria-hidden="true"><use href="#i-circle-help" /></svg>
         <span>Как подключиться?</span>
       </button>
 
@@ -83,10 +78,10 @@
       </div>
 
       <dl id="stats" class="stats" hidden>
-        <div><dt>Загрузка</dt><dd id="s-down">0 Б/с</dd></div>
-        <div><dt>Отдача</dt><dd id="s-up">0 Б/с</dd></div>
-        <div><dt>Скачано</dt><dd id="s-down-total">0 Б</dd></div>
-        <div><dt>Время</dt><dd id="s-time">00:00</dd></div>
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>Загрузка</dt><dd id="s-down">0 Б/с</dd></div>
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg>Отдача</dt><dd id="s-up">0 Б/с</dd></div>
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#i-database" /></svg>Скачано</dt><dd id="s-down-total">0 Б</dd></div>
+        <div><dt><svg class="icon" aria-hidden="true"><use href="#i-clock" /></svg>Время</dt><dd id="s-time">00:00</dd></div>
       </dl>
 
       <div class="mode">
@@ -95,20 +90,20 @@
           <button id="mode-help" class="link mode-help-btn" type="button">Что выбрать?</button>
         </div>
         <div class="seg" role="radiogroup" aria-label="Режим работы" id="mode">
-          <button role="radio" data-mode="tun" title="TUN: виртуальный сетевой адаптер">Весь ПК</button>
-          <button role="radio" data-mode="system">Системный</button>
-          <button role="radio" data-mode="proxy">Только порт</button>
+          <button role="radio" data-mode="tun" title="TUN: виртуальный сетевой адаптер"><svg class="icon" aria-hidden="true"><use href="#i-monitor" /></svg>Весь ПК</button>
+          <button role="radio" data-mode="system"><svg class="icon" aria-hidden="true"><use href="#i-globe" /></svg>Системный</button>
+          <button role="radio" data-mode="proxy"><svg class="icon" aria-hidden="true"><use href="#i-plug" /></svg>Только порт</button>
         </div>
         <p id="mode-hint" class="muted small"></p>
-        <button id="apply" class="apply" hidden>Применить настройки</button>
+        <button id="apply" class="apply" hidden><svg class="icon" aria-hidden="true"><use href="#i-zap" /></svg>Применить настройки</button>
       </div>
     </aside>
 
     <main class="main">
       <nav class="tabs" role="tablist">
-        <button role="tab" data-tab="servers" aria-selected="true">Серверы <span id="count" class="count"></span></button>
-        <button role="tab" data-tab="log" aria-selected="false">Журнал</button>
-        <button role="tab" data-tab="settings" aria-selected="false">Настройки</button>
+        <button role="tab" data-tab="servers" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-server" /></svg>Серверы <span id="count" class="count"></span></button>
+        <button role="tab" data-tab="log" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-scroll-text" /></svg>Журнал</button>
+        <button role="tab" data-tab="settings" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-settings-2" /></svg>Настройки</button>
         <span class="tab-ind" id="tab-ind"></span>
       </nav>
 
@@ -119,26 +114,26 @@
             <p class="muted small">Ссылка, подписка или ручные данные — всё в одном месте.</p>
           </div>
           <div class="panel-actions">
-            <button id="ping" class="btn ghost" title="Проверить TCP-задержку серверов">Задержка</button>
-            <button id="qr" class="btn ghost" title="Добавить сервер из QR-кода">QR-код</button>
-            <button id="manual" class="btn">Добавить</button>
+            <button id="ping" class="btn ghost" title="Проверить TCP-задержку серверов"><svg class="icon" aria-hidden="true"><use href="#i-gauge" /></svg>Задержка</button>
+            <button id="qr" class="btn ghost" title="Добавить сервер из QR-кода"><svg class="icon" aria-hidden="true"><use href="#i-qr-code" /></svg>QR-код</button>
+            <button id="manual" class="btn"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>Добавить</button>
           </div>
         </div>
 
         <div class="adder">
           <textarea id="paste" rows="2" spellcheck="false"
             placeholder="Ссылка, подписка или JSON. Можно несколько."></textarea>
-          <button id="add" class="btn primary">Добавить</button>
+          <button id="add" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>Добавить</button>
         </div>
         <div class="adder-actions">
-          <button id="paste-clip" class="btn ghost">Из буфера</button>
+          <button id="paste-clip" class="btn ghost"><svg class="icon" aria-hidden="true"><use href="#i-clipboard-paste" /></svg>Из буфера</button>
           <input id="qr-file" type="file" accept="image/*" hidden>
           <span class="muted small">Ссылкой, подпиской, JSON или QR-кодом. Есть QR? Нажмите «QR-код» и выберите его скриншот.</span>
         </div>
 
         <div class="toolbar">
           <div id="chips" class="chips" role="group" aria-label="Источник серверов"></div>
-          <button id="sort" class="btn ghost" aria-pressed="false">По задержке</button>
+          <button id="sort" class="btn ghost" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up-down" /></svg>По задержке</button>
         </div>
 
         <div id="sub-info" class="sub-info" hidden></div>
@@ -153,8 +148,8 @@
             <li><b>3</b><span>Нажмите большую кнопку питания</span></li>
           </ol>
           <div class="empty-actions">
-            <button id="empty-paste" class="btn primary">Вставить из буфера</button>
-            <button id="empty-manual" class="btn">Ввести вручную</button>
+            <button id="empty-paste" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-clipboard-paste" /></svg>Вставить из буфера</button>
+            <button id="empty-manual" class="btn"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>Ввести вручную</button>
           </div>
         </div>
       </section>
@@ -166,8 +161,8 @@
             <p class="muted small">Здесь видно каждое действие VPN. При ошибке скопируйте журнал.</p>
           </div>
           <div class="panel-actions">
-            <button id="log-copy" class="btn">Скопировать</button>
-            <button id="log-clear" class="btn ghost">Очистить</button>
+            <button id="log-copy" class="btn"><svg class="icon" aria-hidden="true"><use href="#i-copy" /></svg>Скопировать</button>
+            <button id="log-clear" class="btn ghost"><svg class="icon" aria-hidden="true"><use href="#i-eraser" /></svg>Очистить</button>
           </div>
         </div>
         <pre id="log" class="log" tabindex="0"></pre>
@@ -179,8 +174,14 @@
 </div>
 
 <dialog id="manual-dlg" class="dlg" tabindex="-1" aria-labelledby="m-title">
-  <h2 id="m-title">Прокси вручную</h2>
-  <p class="muted small">Для данных от поставщика: адрес, порт, логин и пароль. Можно вставить строку целиком в поле «Адрес», например <span class="mono">1.2.3.4:1080:логин:пароль</span>, и поля заполнятся сами.</p>
+  <button type="button" class="dlg-x" data-close aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
+  <div class="dlg-head">
+    <span class="dlg-icon" aria-hidden="true"><svg class="icon"><use href="#i-key-round" /></svg></span>
+    <div>
+      <h2 id="m-title">Прокси вручную</h2>
+      <p class="muted small">Для данных от поставщика: адрес, порт, логин и пароль. Можно вставить строку целиком в поле «Адрес», например <span class="mono">1.2.3.4:1080:логин:пароль</span>, и поля заполнятся сами.</p>
+    </div>
+  </div>
   <div class="form-grid">
     <label class="f-kind">Тип
       <select id="m-kind">
@@ -201,7 +202,10 @@
     <label class="f-pass">Пароль
       <span class="pass-wrap">
         <input id="m-pass" type="password" spellcheck="false" autocomplete="off">
-        <button type="button" id="m-show" class="link">Показать</button>
+        <button type="button" id="m-show" class="link pass-eye" aria-label="Показать пароль" title="Показать пароль" aria-pressed="false">
+          <svg class="icon eye-on" aria-hidden="true"><use href="#i-eye" /></svg>
+          <svg class="icon eye-off" aria-hidden="true"><use href="#i-eye-off" /></svg>
+        </button>
       </span>
     </label>
     <label class="f-name">Название
@@ -211,14 +215,15 @@
   <p id="m-hint" class="muted small">Если не знаете тип, начните с SOCKS5. Не подключается: попробуйте HTTP.</p>
   <p id="m-error" class="form-error" role="alert" hidden></p>
   <div class="dlg-actions">
-    <button type="button" id="m-cancel" class="btn ghost">Отмена</button>
-    <button type="button" id="m-save" class="btn primary">Добавить</button>
+    <button type="button" id="m-cancel" class="btn ghost"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg>Отмена</button>
+    <button type="button" id="m-save" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>Добавить</button>
   </div>
 </dialog>
 
 <dialog id="mode-dlg" class="dlg help-dlg" tabindex="-1" aria-labelledby="mode-title">
+  <button type="button" class="dlg-x" data-close aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
   <div class="dlg-head">
-    <span class="dlg-icon" aria-hidden="true">TUN</span>
+    <span class="dlg-icon" aria-hidden="true"><svg class="icon"><use href="#i-route" /></svg></span>
     <div>
       <h2 id="mode-title">Режимы Vela</h2>
       <p class="muted small">Один переключатель — три разных способа пустить трафик.</p>
@@ -256,13 +261,14 @@
     </section>
   </div>
   <div class="dlg-actions">
-    <button type="button" id="mode-close" class="btn primary">Понятно</button>
+    <button type="button" id="mode-close" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-check" /></svg>Понятно</button>
   </div>
 </dialog>
 
 <dialog id="help-dlg" class="dlg help-dlg" tabindex="-1" aria-labelledby="help-title">
+  <button type="button" class="dlg-x" data-close aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
   <div class="dlg-head">
-    <span class="dlg-icon" aria-hidden="true">?</span>
+    <span class="dlg-icon" aria-hidden="true"><svg class="icon"><use href="#i-book-open" /></svg></span>
     <div>
       <h2 id="help-title">Как пользоваться Vela</h2>
       <p class="muted small">Пошагово: добавьте сервер, включите защиту, проверьте.</p>
@@ -276,23 +282,14 @@
     <li>Не работает: вкладка «Журнал» → «Скопировать ошибку» — подсказка появится под кнопкой питания.</li>
   </ol>
   <div class="dlg-actions">
-    <button type="button" id="help-close" class="btn primary">Понятно</button>
+    <button type="button" id="help-close" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-check" /></svg>Понятно</button>
   </div>
 </dialog>
 
 <dialog id="qr-dlg" class="dlg qr-dlg" tabindex="-1" aria-labelledby="qr-title">
+  <button type="button" class="dlg-x" data-close aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
   <div class="dlg-head">
-    <span class="dlg-icon qr-icon" aria-hidden="true">
-      <svg viewBox="0 0 48 48">
-        <rect x="4" y="4" width="14" height="14" rx="2"/>
-        <rect x="30" y="4" width="14" height="14" rx="2"/>
-        <rect x="4" y="30" width="14" height="14" rx="2"/>
-        <rect x="24" y="24" width="6" height="6" rx="1"/>
-        <rect x="34" y="24" width="4" height="4" rx="1"/>
-        <rect x="24" y="34" width="4" height="4" rx="1"/>
-        <rect x="34" y="34" width="10" height="10" rx="2"/>
-      </svg>
-    </span>
+    <span class="dlg-icon qr-icon" aria-hidden="true"><svg class="icon"><use href="#i-qr-code" /></svg></span>
     <div>
       <h2 id="qr-title">Добавить из QR-кода</h2>
       <p class="muted small">QR-код — это просто картинка, внутри которой лежит ссылка на сервер или подписку.</p>
@@ -304,23 +301,22 @@
     <li>Выберите этот скриншот или фото ниже — Vela распознает ссылку и добавит сервер.</li>
   </ol>
   <button type="button" id="qr-drop" class="qr-drop">
-    <span class="qr-drop-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
-    </span>
+    <span class="qr-drop-icon" aria-hidden="true"><svg class="icon"><use href="#i-upload" /></svg></span>
     <b>Выбрать изображение</b>
     <span class="muted small">PNG, JPG или WebP. На компьютере файл можно перетащить сюда.</span>
   </button>
   <p class="muted small">Можно и без QR: вставьте ссылку из буфера или введите данные вручную.</p>
   <p id="qr-error" class="form-error" role="alert" hidden></p>
   <div class="dlg-actions">
-    <button type="button" id="qr-cancel" class="btn ghost">Отмена</button>
-    <button type="button" id="qr-pick" class="btn primary">Выбрать изображение</button>
+    <button type="button" id="qr-cancel" class="btn ghost"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg>Отмена</button>
+    <button type="button" id="qr-pick" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg>Выбрать изображение</button>
   </div>
 </dialog>
 
 <dialog id="changelog-dlg" class="dlg changelog-dlg" tabindex="-1" aria-labelledby="changelog-title">
+  <button type="button" class="dlg-x" data-close aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
   <div class="dlg-head">
-    <span class="dlg-icon ok" aria-hidden="true">✓</span>
+    <span class="dlg-icon ok" aria-hidden="true"><svg class="icon"><use href="#i-sparkles" /></svg></span>
     <div>
       <h2 id="changelog-title">Vela обновлена</h2>
       <p id="changelog-sub" class="muted small">Что изменилось в этой сборке:</p>
@@ -328,13 +324,14 @@
   </div>
   <ul id="changelog-list" class="changelog-list"></ul>
   <div class="dlg-actions">
-    <button type="button" id="changelog-ok" class="btn primary">Понятно</button>
+    <button type="button" id="changelog-ok" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-check" /></svg>Понятно</button>
   </div>
 </dialog>
 
 <dialog id="game-dlg" class="dlg game-dlg" tabindex="-1" aria-labelledby="game-title">
+  <button type="button" class="dlg-x" data-close aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
   <div class="dlg-head">
-    <span class="dlg-icon" aria-hidden="true">🎮</span>
+    <span class="dlg-icon" aria-hidden="true"><svg class="icon"><use href="#i-gamepad-2" /></svg></span>
     <div>
       <h2 id="game-title">Поймай пакеты</h2>
       <p class="muted small">Сеть пропала? Ловите пакеты платформой Vela. Стрелки или мышь, пробел — пауза.</p>
@@ -346,33 +343,64 @@
     <span class="muted small" id="game-best"></span>
   </div>
   <div class="dlg-actions">
-    <button type="button" id="game-restart" class="btn ghost">Заново</button>
-    <button type="button" id="game-close" class="btn primary">Закрыть</button>
+    <button type="button" id="game-restart" class="btn ghost"><svg class="icon" aria-hidden="true"><use href="#i-refresh-cw" /></svg>Заново</button>
+    <button type="button" id="game-close" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg>Закрыть</button>
   </div>
 </dialog>
 
 <dialog id="welcome-dlg" class="dlg welcome-dlg" tabindex="-1" aria-labelledby="welcome-title">
   <div class="welcome-mark" aria-hidden="true"><img src="logo-mark.png" alt=""></div>
   <h2 id="welcome-title">Добро пожаловать в Vela</h2>
-  <p class="muted">Приватная сеть без лишней настройки. Выберите акцент, добавьте сервер и нажмите большую кнопку.</p>
-  <p class="eyebrow small welcome-eyebrow">Акцентный цвет</p>
-  <div class="accent-picker" role="radiogroup" aria-label="Акцентный цвет">
-    <button type="button" class="accent-swatch" data-accent="teal" aria-pressed="false"><i></i><span>Бирюза</span></button>
-    <button type="button" class="accent-swatch" data-accent="amber" aria-pressed="false"><i></i><span>Янтарь</span></button>
-    <button type="button" class="accent-swatch" data-accent="violet" aria-pressed="false"><i></i><span>Неон</span></button>
-    <button type="button" class="accent-swatch" data-accent="mono" aria-pressed="true"><i></i><span>Монохром</span></button>
-  </div>
+  <p class="muted">Приватная сеть без лишней настройки. Добавьте сервер и нажмите большую кнопку.</p>
   <div class="welcome-steps">
-    <span><b>1</b> Добавьте сервер</span>
-    <span><b>2</b> Выберите режим</span>
-    <span><b>3</b> Нажмите питание</span>
+    <span><svg class="icon" aria-hidden="true"><use href="#i-server" /></svg>Добавьте сервер</span>
+    <span><svg class="icon" aria-hidden="true"><use href="#i-sliders-horizontal" /></svg>Выберите режим</span>
+    <span><svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>Нажмите питание</span>
+  </div>
+  <p class="welcome-note muted small"><svg class="icon" aria-hidden="true"><use href="#i-palette" /></svg>Тема меняется кнопкой-палитрой в шапке</p>
+  <div class="dlg-actions">
+    <button type="button" id="welcome-start" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>Начать</button>
+  </div>
+</dialog>
+
+<dialog id="theme-dlg" class="dlg theme-dlg" tabindex="-1" aria-labelledby="theme-title">
+  <button type="button" class="dlg-x" data-close aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-x" /></svg></button>
+  <div class="dlg-head">
+    <span class="dlg-icon" aria-hidden="true"><svg class="icon"><use href="#i-palette" /></svg></span>
+    <div>
+      <h2 id="theme-title">Тема оформления</h2>
+      <p class="muted small">Акцентный цвет кнопок, вкладок и кольца подключения. Применяется сразу, на VPN не влияет.</p>
+    </div>
+  </div>
+  <div id="theme-grid" class="theme-grid" role="radiogroup" aria-label="Тема оформления">
+    <button type="button" class="theme-card" data-accent="teal" aria-pressed="false">
+      <span class="theme-preview" aria-hidden="true"><span class="tp-side"></span><span class="tp-body"><i></i><i></i><i></i></span></span>
+      <span class="theme-name"><b>Бирюза</b><small>#6FE0D0</small></span>
+      <svg class="icon theme-check" aria-hidden="true"><use href="#i-check" /></svg>
+    </button>
+    <button type="button" class="theme-card" data-accent="amber" aria-pressed="false">
+      <span class="theme-preview" aria-hidden="true"><span class="tp-side"></span><span class="tp-body"><i></i><i></i><i></i></span></span>
+      <span class="theme-name"><b>Янтарь</b><small>#F0B765</small></span>
+      <svg class="icon theme-check" aria-hidden="true"><use href="#i-check" /></svg>
+    </button>
+    <button type="button" class="theme-card" data-accent="violet" aria-pressed="false">
+      <span class="theme-preview" aria-hidden="true"><span class="tp-side"></span><span class="tp-body"><i></i><i></i><i></i></span></span>
+      <span class="theme-name"><b>Неон</b><small>#B7A5FF</small></span>
+      <svg class="icon theme-check" aria-hidden="true"><use href="#i-check" /></svg>
+    </button>
+    <button type="button" class="theme-card" data-accent="mono" aria-pressed="true">
+      <span class="theme-preview" aria-hidden="true"><span class="tp-side"></span><span class="tp-body"><i></i><i></i><i></i></span></span>
+      <span class="theme-name"><b>Монохром</b><small>#D3D6DE</small></span>
+      <svg class="icon theme-check" aria-hidden="true"><use href="#i-check" /></svg>
+    </button>
   </div>
   <div class="dlg-actions">
-    <button type="button" id="welcome-start" class="btn primary">Начать</button>
+    <button type="button" id="theme-close" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-check" /></svg>Готово</button>
   </div>
 </dialog>
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="icons.js"></script>
 <script src="festive.js"></script>
 <script src="app.js"></script>
 </body>

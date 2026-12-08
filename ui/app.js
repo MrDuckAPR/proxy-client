@@ -17,21 +17,20 @@ function el(tag, attrs = {}, ...kids) {
   for (const c of kids.flat()) if (c != null) n.append(c.nodeType ? c : document.createTextNode(c));
   return n;
 }
-const svg = (d) => {
+const svg = (name, cls = 'icon') => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', '0 0 24 24');
-  for (const p of d) {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', p);
-    s.append(path);
-  }
+  s.setAttribute('class', cls);
+  s.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', '#i-' + name);
+  s.append(use);
   return s;
 };
 const ICON = {
-  refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 4v7h-7'],
-  close: ['M6 6l12 12', 'M18 6L6 18'],
-  trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13'],
-  search: ['M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'M16.2 16.2L21 21'],
+  refresh: 'refresh-cw',
+  close: 'x',
+  trash: 'trash-2',
+  search: 'search',
 };
 
 const S = {
@@ -53,15 +52,20 @@ function currentAccent() {
   const saved = localStorage.getItem('vela-accent');
   return ACCENTS.includes(saved) ? saved : 'mono';
 }
+function renderThemeLabels() {
+  const label = ACCENT_LABELS[currentAccent()];
+  $$('.theme-current').forEach((n) => { n.textContent = label; });
+}
 function applyAccent(name, save = true) {
   if (!ACCENTS.includes(name)) name = 'mono';
   document.body.dataset.accent = name;
   if (save) localStorage.setItem('vela-accent', name);
-  $$('.accent-swatch').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.accent === name)));
+  $$('.theme-card').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.accent === name)));
+  renderThemeLabels();
 }
 applyAccent(currentAccent(), false);
 function bindAccentPicker(root) {
-  $$('.accent-swatch', root).forEach((b) => b.addEventListener('click', () => applyAccent(b.dataset.accent)));
+  $$('.theme-card', root).forEach((b) => b.addEventListener('click', () => applyAccent(b.dataset.accent)));
 }
 
 // ───────── форматирование ─────────
@@ -81,7 +85,8 @@ function fmtTime(sec) {
 // ───────── сообщения ─────────
 function toast(text, err = false) {
   if (err) text = friendlyError(text);
-  const t = el('div', { class: 'toast' + (err ? ' err' : ''), role: err ? 'alert' : 'status' }, text);
+  const t = el('div', { class: 'toast' + (err ? ' err' : ''), role: err ? 'alert' : 'status' },
+    svg(err ? 'triangle-alert' : 'circle-check'), el('span', {}, text));
   $('#toasts').append(t);
   setTimeout(() => {
     t.classList.add('out');
@@ -158,6 +163,10 @@ function errorHint(raw) {
   const hit = ERROR_HINTS.find(([re]) => re.test(text));
   return hit ? hit[2] : '';
 }
+// Такие ошибки не исправятся сами: ретраить их бессмысленно и вредно —
+// пользователь видит бесконечное «Переподключение через…».
+const FATAL_ERRORS = /требует прав администратора|requires administrator|access is denied|отказано в доступе|не удалось занять порт|address already in use|10048/i;
+const isFatalError = (raw) => FATAL_ERRORS.test(String(raw || ''));
 
 // ───────── данные ─────────
 async function refresh() {
@@ -217,6 +226,12 @@ function modeHint(mode) {
     : 'Только порт: локальный прокси 127.0.0.1. Ничего не меняем в системе — прокси нужно указать вручную.';
 }
 
+function retryText() {
+  if (!S.retryAt) return '';
+  const sec = Math.max(1, Math.ceil((S.retryAt - Date.now()) / 1000));
+  return `Переподключение через ${sec} с… Питание отменит.`;
+}
+
 function renderHero() {
   const st = S.status.state;
   document.body.dataset.state = st;
@@ -231,13 +246,25 @@ function renderHero() {
   let sub = '';
   if (st === 'connected') sub = S.status.message || (sel && sel.name) || '';
   else if (st === 'connecting') sub = sel ? sel.name : '';
-  else if (st === 'error') sub = S.retryAt
-    ? `Переподключение через ${Math.max(1, Math.ceil((S.retryAt - Date.now()) / 1000))} с…`
-    : 'Проверьте журнал или попробуйте другой сервер';
+  else if (st === 'error') {
+    sub = retryText();
+    if (!sub) {
+      const friendly = friendlyError(S.status.message);
+      sub = friendly === 'Нужны права администратора'
+        ? 'Запустите Vela от имени администратора'
+        : friendly === 'Порт уже занят'
+          ? 'Освободите порт или смените его в настройках'
+          : 'Проверьте журнал или попробуйте другой сервер';
+    }
+  }
   else if (!S.servers.length) sub = 'Добавьте сервер, чтобы начать';
   else sub = sel ? 'Нажмите, чтобы подключиться к «' + sel.name + '»' : 'Выберите сервер';
   $('#state-sub').textContent = sub;
-  $('#power').setAttribute('aria-label', st === 'connected' ? 'Отключить' : 'Подключить');
+  const powerLabel = st === 'connecting' ? 'Отменить подключение'
+    : st === 'error' ? 'Отключить и остановить переподключение'
+    : st === 'connected' ? 'Отключить' : 'Подключить';
+  $('#power').setAttribute('aria-label', powerLabel);
+  $('#power').title = powerLabel;
 
   const box = $('#error-box');
   box.hidden = st !== 'error';
@@ -261,7 +288,7 @@ function renderTraffic() {
 }
 setInterval(() => {
   if (S.status.state === 'connected' && S.connectedAt) $('#s-time').textContent = fmtTime(Math.floor((Date.now() - S.connectedAt) / 1000));
-  else if (S.status.state === 'error' && S.retryAt) $('#state-sub').textContent = `Переподключение через ${Math.max(1, Math.ceil((S.retryAt - Date.now()) / 1000))} с…`;
+  else if (S.status.state === 'error' && S.retryAt) $('#state-sub').textContent = retryText();
 }, 1000);
 
 // ───────── серверы ─────────
@@ -343,6 +370,7 @@ function renderServers() {
     const del = el('button', { class: 'del', title: 'Удалить сервер', 'aria-label': 'Удалить ' + s.name }, svg(ICON.trash));
     del.addEventListener('click', async (e) => { e.stopPropagation(); await invoke('delete_server', { id: s.id }); await refresh(); });
     const row = el('li', { class: 'row', role: 'option', tabindex: '0', 'aria-selected': String(s.id === S.selected), 'data-id': s.id },
+      el('span', { class: 'row-icon', 'aria-hidden': 'true' }, svg('server')),
       el('div', { class: 'row-main' },
         el('div', { class: 'row-name' }, el('b', {}, s.name), el('span', { class: 'proto' }, s.protocol)),
         el('div', { class: 'row-addr' }, s.address ? `${s.address}:${s.port}` : '')),
@@ -389,7 +417,7 @@ const SETTINGS_SCHEMA = [
     { k: 'split_apps', t: 'apps', label: 'Приложения', hint: 'Отметьте приложения. Изменения вступят после переподключения.', androidOnly: true },
   ] },
   { title: 'Оформление', items: [
-    { k: 'accent', t: 'accent', label: 'Акцентный цвет', hint: 'Меняет цвет кнопок, выделений и кольца подключения. На работу VPN не влияет.' },
+    { k: 'accent', t: 'theme', label: 'Тема оформления', hint: 'Акцентный цвет кнопок, вкладок и кольца подключения. Открывается панель с превью тем. На VPN не влияет.' },
     { k: 'festive', t: 'switch', label: 'Новогоднее оформление', hint: 'Снег, гирлянда и мягкие праздничные акценты. На VPN не влияет.' },
   ] },
   { title: 'Обновления', items: [
@@ -397,12 +425,22 @@ const SETTINGS_SCHEMA = [
   ] },
 ];
 
+const SETTINGS_ICONS = {
+  'Подключение': 'sliders-horizontal',
+  'Маршруты': 'route',
+  'Запуск': 'power',
+  'Android per-app': 'smartphone',
+  'Оформление': 'palette',
+  'Обновления': 'refresh-cw',
+};
+
 let saveTimer = null;
 function buildSettings() {
   const root = $('#tab-settings');
   root.replaceChildren();
   for (const g of SETTINGS_SCHEMA) {
-    const grp = el('div', { class: 'group' }, el('h2', {}, g.title));
+    const grp = el('div', { class: 'group' },
+      el('h2', {}, svg(SETTINGS_ICONS[g.title] || 'settings-2'), el('span', {}, g.title)));
     for (const it of g.items) {
       // Автозапуск реализован только для Windows (schtasks).
       if (it.k === 'autostart' && S.platform && S.platform !== 'windows') continue;
@@ -411,7 +449,8 @@ function buildSettings() {
       let ctl;
       const v = S.settings[it.k];
       if (it.t === 'button') {
-        ctl = el('button', { type: 'button', class: 'btn', id }, it.button || 'Выполнить');
+        ctl = el('button', { type: 'button', class: 'btn', id },
+          it.k === 'update' ? svg('refresh-cw') : null, it.button || 'Выполнить');
         ctl.addEventListener('click', () => checkUpdate(true));
       } else if (it.t === 'switch') {
         ctl = el('span', { class: 'switch' }, el('input', { type: 'checkbox', id, checked: !!v }), el('i'));
@@ -431,13 +470,15 @@ function buildSettings() {
       } else if (it.t === 'apps') {
         ctl = el('div', { class: 'app-picker', id });
         renderAppPicker(ctl, it.k, v || []);
-      } else if (it.t === 'accent') {
-        ctl = el('div', { class: 'accent-picker', id, role: 'radiogroup', 'aria-label': it.label },
-          ACCENTS.map((a) => el('button', { type: 'button', class: 'accent-swatch', 'data-accent': a, 'aria-pressed': String(a === currentAccent()) }, el('i'), el('span', {}, ACCENT_LABELS[a]))));
-        bindAccentPicker(ctl);
+      } else if (it.t === 'theme') {
+        ctl = el('button', { type: 'button', class: 'btn theme-open-btn', id },
+          svg('palette'),
+          el('span', { class: 'theme-current' }, ACCENT_LABELS[currentAccent()]),
+          svg('chevron-right'));
+        ctl.addEventListener('click', () => openDialog($('#theme-dlg')));
       }
-      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps' || it.t === 'accent';
-      const wide = stack || it.t === 'number' || it.t === 'select';
+      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps';
+      const wide = stack || it.t === 'number' || it.t === 'select' || it.t === 'theme';
       let hint = it.hint;
       if (it.k === 'kill_switch' && S.platform === 'windows' && v && !S.killSwitchActive) {
         hint = 'WFP-фильтры не активны: запустите Vela от имени администратора, иначе kill switch не защищает. ' + hint;
@@ -813,7 +854,12 @@ window.addEventListener('keyup', (e) => game.keys.delete(e.key));
 
 // ───────── переключатель звука ─────────
 const soundBtn = $('#sound-toggle');
-function renderSound() { soundBtn.setAttribute('aria-pressed', String(S.soundOn)); }
+function renderSound() {
+  soundBtn.setAttribute('aria-pressed', String(S.soundOn));
+  const label = S.soundOn ? 'Выключить звук' : 'Включить звук';
+  soundBtn.title = label;
+  soundBtn.setAttribute('aria-label', label);
+}
 soundBtn.addEventListener('click', () => {
   S.soundOn = !S.soundOn;
   localStorage.setItem('vela-sound', S.soundOn ? 'on' : 'off');
@@ -869,10 +915,12 @@ $('#power').addEventListener('click', async () => {
   const st = S.status.state;
   S.pending = false;
   try {
-    // «Подключаем…» можно отменить: раньше кнопка молча игнорировала клик,
-    // из-за чего интерфейс казался зависшим.
-    if (st === 'connecting') {
+    // «Подключаем…» и ошибку можно отменить: раньше в ошибке кнопка
+    // запускала новый коннект, и выключить Vela было невозможно.
+    if (st === 'connecting' || st === 'error') {
       S.wantConnected = false;
+      S.retryCount = 0;
+      S.retryDelay = 3000;
       cancelRetry();
       await invoke('disconnect');
       toast('Подключение отменено');
@@ -1002,9 +1050,16 @@ $('#help-close').addEventListener('click', () => closeDialog(helpDlg));
   if (e.target === d) closeDialog(d);
 }));
 
-// ───── стартовый экран и выбор акцента ─────
+// ───── стартовый экран и тема оформления ─────
 const welcomeDlg = $('#welcome-dlg');
-bindAccentPicker(welcomeDlg);
+const themeDlg = $('#theme-dlg');
+bindAccentPicker(themeDlg);
+$('#theme-open').addEventListener('click', () => openDialog(themeDlg));
+$('#theme-close').addEventListener('click', () => closeDialog(themeDlg));
+themeDlg.addEventListener('click', (e) => {
+  if (e.target === themeDlg) closeDialog(themeDlg);
+});
+$$('.dlg-x').forEach((b) => b.addEventListener('click', () => closeDialog(b.closest('dialog'))));
 $('#welcome-start').addEventListener('click', () => {
   localStorage.setItem('vela-onboarded', '1');
   closeDialog(welcomeDlg);
@@ -1028,7 +1083,11 @@ function splitBare(t) {
 }
 function openManual() {
   for (const k of ['host', 'port', 'login', 'pass', 'name']) mf[k].value = '';
-  mf.kind.value = 'socks5'; mf.pass.type = 'password'; $('#m-show').textContent = 'Показать';
+  mf.kind.value = 'socks5'; mf.pass.type = 'password';
+  const eye = $('#m-show');
+  eye.setAttribute('aria-pressed', 'false');
+  eye.title = 'Показать пароль';
+  eye.setAttribute('aria-label', 'Показать пароль');
   $('#m-error').hidden = true;
   if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
   mf.host.focus();
@@ -1044,7 +1103,11 @@ mf.host.addEventListener('paste', (e) => {
 $('#m-show').addEventListener('click', () => {
   const show = mf.pass.type === 'password';
   mf.pass.type = show ? 'text' : 'password';
-  $('#m-show').textContent = show ? 'Скрыть' : 'Показать';
+  const eye = $('#m-show');
+  const label = show ? 'Скрыть пароль' : 'Показать пароль';
+  eye.setAttribute('aria-pressed', String(show));
+  eye.title = label;
+  eye.setAttribute('aria-label', label);
 });
 async function saveManual() {
   const err = $('#m-error');
@@ -1094,8 +1157,17 @@ listen('status', (e) => {
     feedback(true);
   }
   if (st === 'error' && S.wantConnected && !S.offline) {
-    scheduleRetry();
-    S.retryDelay = Math.min(S.retryDelay * 2, 60000);
+    if (isFatalError(S.status.message)) {
+      // Права администратора и занятый порт сами не появятся: не крутим
+      // бесконечный обратный отсчёт, а оставляем ошибку и ждём действий.
+      S.wantConnected = false;
+      cancelRetry();
+      S.retryDelay = 3000;
+      S.retryCount = 0;
+    } else {
+      scheduleRetry();
+      S.retryDelay = Math.min(S.retryDelay * 2, 60000);
+    }
   }
   if (st !== 'connected') S.connectedAt = 0;
   if (st !== 'connected') S.pending = false;
@@ -1141,6 +1213,7 @@ function changelogLines(u) {
 }
 
 const updateBox = el('div', { id: 'update', class: 'update', hidden: true },
+  el('span', { class: 'update-icon', 'aria-hidden': 'true' }, svg('download')),
   el('div', { class: 'update-text' },
     el('div', { class: 'update-head' },
       el('span', { id: 'update-badge', class: 'badge' }, 'Обновление'),
@@ -1149,7 +1222,7 @@ const updateBox = el('div', { id: 'update', class: 'update', hidden: true },
     el('span', { id: 'update-notes', class: 'muted small' }, ''),
   ),
   el('div', { class: 'update-actions' },
-    el('button', { id: 'update-install', class: 'btn primary' }, 'Обновить'),
+    el('button', { id: 'update-install', class: 'btn primary' }, svg('download'), 'Обновить'),
     el('button', { id: 'update-later', class: 'btn ghost' }, 'Позже'),
   ),
   el('div', { class: 'update-bar', hidden: true }, el('i', { id: 'update-fill' })),
@@ -1287,7 +1360,7 @@ function fillChangelog(info) {
   list.replaceChildren();
   const lines = changelogLines(info);
   for (const line of (lines.length ? lines : ['Улучшения стабильности и интерфейса.'])) {
-    list.append(el('li', {}, line));
+    list.append(el('li', {}, svg('circle-check'), el('span', {}, line)));
   }
 }
 
