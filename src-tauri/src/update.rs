@@ -87,7 +87,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn current_build_time() -> u64 {
+pub fn current_build_time() -> u64 {
     #[cfg(target_os = "android")]
     {
         crate::android::installed_at()

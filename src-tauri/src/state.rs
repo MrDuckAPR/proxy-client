@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{atomic::AtomicU64, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64},
+        Mutex,
+    },
 };
 use tauri::{AppHandle, Emitter, Manager};
 use vpn_core::{Mode, Server, Settings};
@@ -72,6 +75,9 @@ pub struct AppState {
     pub logs: Mutex<VecDeque<String>>,
     pub run: tokio::sync::Mutex<Option<Running>>,
     pub generation: AtomicU64,
+    /// Найдено обязательное обновление: подключение запрещено, пока новая
+    /// сборка не установлена. Флаг ставит UI после проверки update.json.
+    pub update_required: AtomicBool,
     /// Активный WFP kill switch (Windows). На Android аналогом управляет
     /// VpnService, поэтому поле существует только под Windows.
     #[cfg(windows)]
@@ -125,6 +131,7 @@ impl AppState {
             logs: Mutex::new(VecDeque::new()),
             run: tokio::sync::Mutex::new(None),
             generation: AtomicU64::new(0),
+            update_required: AtomicBool::new(false),
             #[cfg(windows)]
             wfp: Mutex::new(None),
         }

@@ -399,6 +399,33 @@
   </div>
 </dialog>
 
+<dialog id="force-dlg" class="dlg force-dlg" tabindex="-1" aria-labelledby="force-title" aria-describedby="force-sub">
+  <div class="force-head">
+    <span class="dlg-icon warn" aria-hidden="true"><svg class="icon"><use href="#i-triangle-alert" /></svg></span>
+    <div>
+      <span class="badge warn">Обязательное обновление</span>
+      <h2 id="force-title">Vela нужно обновить</h2>
+      <p id="force-sub" class="muted small">Новая сборка уже на GitHub. Пока она не установлена, приложение не подключается к VPN и не меняет настройки.</p>
+    </div>
+  </div>
+  <div class="force-version" id="force-version"></div>
+  <ul id="force-list" class="changelog-list force-list"></ul>
+  <p id="force-more" class="muted small" hidden></p>
+  <p id="force-error" class="force-error" role="alert" hidden></p>
+  <div class="update-bar force-bar" id="force-bar" hidden><i id="force-fill"></i></div>
+  <p id="force-progress" class="muted small" hidden></p>
+  <div class="dlg-actions force-actions">
+    <button type="button" id="force-install" class="btn primary">
+      <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>
+      <span id="force-install-text">Обновить сейчас</span>
+    </button>
+  </div>
+  <p class="force-foot muted small">
+    <svg class="icon" aria-hidden="true"><use href="#i-shield-check" /></svg>
+    <span>Закрыть это окно или продолжить работу в старой версии нельзя: обновление обязательное.</span>
+  </p>
+</dialog>
+
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="icons.js"></script>
 <script src="festive.js"></script>

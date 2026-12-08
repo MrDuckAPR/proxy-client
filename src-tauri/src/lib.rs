@@ -172,6 +172,9 @@ fn snapshot(st: State<'_, AppState>) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "core_version": sys::CORE_VERSION,
         "platform": std::env::consts::OS,
+        // Время установленной сборки: по нему UI понимает, применено ли
+        // сохранённое обязательное обновление после перезапуска.
+        "build_time": update::current_build_time(),
     })
 }
 
@@ -367,6 +370,15 @@ async fn connect(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn disconnect(app: AppHandle) {
     runner::disconnect(&app).await
+}
+
+/// UI нашёл обязательное обновление: `runner::connect` блокирует подключение
+/// (в том числе из трея), пока флаг не снят после установки новой сборки.
+#[tauri::command]
+fn set_update_required(state: State<AppState>, required: bool) {
+    state
+        .update_required
+        .store(required, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Android per-app split tunneling: выбор пакетов.
@@ -614,6 +626,7 @@ let handle = app.handle().clone();
             set_settings,
             connect,
             disconnect,
+            set_update_required,
             installed_apps,
             ping_all,
             get_logs,

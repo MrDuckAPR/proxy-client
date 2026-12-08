@@ -566,6 +566,26 @@ textarea:focus, input:focus, select:focus { border-color: var(--accent); outline
   .update-actions .btn { flex: 1; }
 }
 
+/* Обязательное обновление: блокирующее окно, закрыть нельзя */
+.force-dlg { width: min(540px, calc(100vw - 24px)); width: min(540px, calc(100dvw - 24px)); }
+.force-dlg::backdrop { background: rgba(8, 8, 10, .82); backdrop-filter: blur(9px); }
+body.update-locked { overflow: hidden; }
+.force-head { display: flex; align-items: flex-start; gap: 13px; margin-bottom: 12px; }
+.force-head > div { min-width: 0; }
+.force-head h2 { margin: 5px 0 4px; }
+.force-head p { margin: 0; }
+.force-head .badge { display: inline-block; font: 650 9.5px/1 var(--font); letter-spacing: .1em; text-transform: uppercase; border-radius: 999px; padding: 5px 8px; }
+.badge.warn { color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.dlg-icon.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); background: color-mix(in srgb, var(--warn) 9%, var(--ink)); }
+.force-version { font: 620 13px var(--display); color: var(--accent); padding: 10px 12px; border-radius: 10px; background: var(--ink); box-shadow: var(--nm-inset-xs); margin-bottom: 8px; }
+.force-list { max-height: min(34vh, 260px); overflow-y: auto; padding-right: 4px; }
+.force-error { margin: 10px 0 0; padding: 9px 11px; border-radius: 10px; color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--ink)); font-size: 12.5px; overflow-wrap: anywhere; }
+.force-bar { margin-top: 10px; width: 100%; }
+.force-actions { margin-top: 14px; }
+.force-actions .btn { flex: 1 1 auto; justify-content: center; }
+.force-foot { display: flex; align-items: flex-start; gap: 7px; margin: 12px 0 0; padding-top: 11px; border-top: 1px solid var(--line); }
+.force-foot .icon { width: 15px; height: 15px; margin-top: 2px; color: var(--warn); flex-shrink: 0; }
+
 /* ───────────────────────── анимации ───────────────────────── */
 @keyframes banner-in { from { opacity: 0; transform: translateY(-7px) scale(.995); } }
 @keyframes panel-in { from { opacity: 0; transform: translateY(9px); } }

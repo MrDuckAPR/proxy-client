@@ -13,6 +13,14 @@ use vpn_core::{Mode, Server, Settings};
 pub async fn connect(app: &AppHandle) -> Result<(), String> {
     let st = app.state::<AppState>();
 
+    // Обязательное обновление: не даём пользоваться VPN в старой сборке.
+    // Проверка здесь, а не только в UI, закрывает и путь через трей.
+    if st.update_required.load(SeqCst) {
+        let e = "Сначала установите обязательное обновление Vela";
+        set_status(app, &st, "error", e);
+        return Err(e.into());
+    }
+
     let (server, settings) = {
         let d = st.data.lock().unwrap();
         let sel = d

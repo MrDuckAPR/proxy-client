@@ -39,7 +39,8 @@ const S = {
   filter: 'all', sortPing: false, tab: 'servers', pending: false,
   connectedAt: 0, traffic: { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 },
   apps: null, reconnecting: false, update: null, updateDismissed: false,
-  updateProgress: null, updating: false, lastChangelog: null,
+  updateProgress: null, updating: false, updateError: '', lastChangelog: null,
+  version: '', buildTime: 0, updateCheckedAt: 0,
   wantConnected: false, retryTimer: null, retryAt: 0, retryDelay: 3000, retryCount: 0,
   offline: !navigator.onLine,
   soundOn: localStorage.getItem('vela-sound') !== 'off',
@@ -167,6 +168,15 @@ function errorHint(raw) {
 // пользователь видит бесконечное «Переподключение через…».
 const FATAL_ERRORS = /требует прав администратора|requires administrator|access is denied|отказано в доступе|не удалось занять порт|address already in use|10048/i;
 const isFatalError = (raw) => FATAL_ERRORS.test(String(raw || ''));
+// Ошибки загрузки обновления: технический текст reqwest пользователю не нужен.
+const UPDATE_NET_ERRORS = /error sending request|failed to fetch|network error|connection refused|dns|timed out|время ожидания/i;
+function updateErrorText(raw) {
+  const text = String(raw || '');
+  if (UPDATE_NET_ERRORS.test(text)) {
+    return 'Не удалось скачать обновление: нет связи с GitHub. Проверьте интернет и нажмите «Повторить загрузку».';
+  }
+  return friendlyError(text) || text;
+}
 
 // ───────── данные ─────────
 async function refresh() {
@@ -174,7 +184,8 @@ async function refresh() {
   Object.assign(S, {
     servers: d.servers, subscriptions: d.subscriptions, selected: d.selected,
     settings: d.settings, status: d.status, platform: d.platform || '',
-    killSwitchActive: !!d.kill_switch_active,
+    killSwitchActive: !!d.kill_switch_active, version: d.version || '',
+    buildTime: d.build_time || 0,
   });
   $('#ver').textContent = `v${d.version} · ${d.core_version}`;
   applyPlatform();
@@ -912,6 +923,12 @@ async function pasteFromClipboard() {
 }
 
 $('#power').addEventListener('click', async () => {
+  // Обязательное обновление блокирует VPN: сначала установка, потом работа.
+  if (S.update && S.update.mandatory) {
+    toast('Сначала установите обязательное обновление', true);
+    renderUpdate();
+    return;
+  }
   const st = S.status.state;
   S.pending = false;
   try {
@@ -1191,8 +1208,13 @@ listen('changed', refresh);
     buildSettings();
     for (const l of await invoke('get_logs')) addLogLine(l, false);
     setTab('servers');
-    await showPendingChangelog();
-    if (!localStorage.getItem('vela-onboarded') && !$('#changelog-dlg').open) openDialog(welcomeDlg);
+    restoreForcedUpdate();
+    // При обязательном обновлении не показываем welcome/changelog поверх
+    // блокирующего окна: сначала установка, потом остальные экраны.
+    if (!(S.update && S.update.mandatory)) {
+      await showPendingChangelog();
+      if (!localStorage.getItem('vela-onboarded') && !$('#changelog-dlg').open) openDialog(welcomeDlg);
+    }
     setTimeout(() => checkUpdate(false), 1200);
     $('#log').scrollTop = $('#log').scrollHeight;
   } catch (e) {
@@ -1222,50 +1244,147 @@ const updateBox = el('div', { id: 'update', class: 'update', hidden: true },
     el('span', { id: 'update-notes', class: 'muted small' }, ''),
   ),
   el('div', { class: 'update-actions' },
-    el('button', { id: 'update-install', class: 'btn primary' }, svg('download'), 'Обновить'),
+    el('button', { id: 'update-install', class: 'btn primary' }, svg('download'),
+      el('span', { id: 'update-install-text' }, 'Обновить')),
     el('button', { id: 'update-later', class: 'btn ghost' }, 'Позже'),
   ),
   el('div', { class: 'update-bar', hidden: true }, el('i', { id: 'update-fill' })),
 );
 $('.topbar').after(updateBox);
 
+const forceDlg = $('#force-dlg');
+
+function forceOpen() {
+  document.body.classList.add('update-locked');
+  if (!forceDlg || forceDlg.open) return;
+  try { forceDlg.showModal(); }
+  catch (_) { forceDlg.setAttribute('open', ''); }
+  const b = $('#force-install');
+  if (b) { try { b.focus({ preventScroll: true }); } catch (_) {} }
+}
+
+function forceClose() {
+  document.body.classList.remove('update-locked');
+  if (forceDlg && forceDlg.open) forceDlg.close();
+}
+
+if (forceDlg) {
+  // Обязательное обновление нельзя закрыть ни Escape, ни кликом по фону.
+  forceDlg.addEventListener('cancel', (e) => e.preventDefault());
+}
+
+// Обязательное обновление запоминаем: перезапуск Vela не должен снимать
+// блокировку. Запись стирается, когда установленная сборка уже не старее цели.
+const FORCED_KEY = 'vela-forced-update';
+function saveForcedUpdate(u) {
+  try { localStorage.setItem(FORCED_KEY, JSON.stringify(u)); } catch (_) {}
+}
+function clearForcedUpdate() {
+  try { localStorage.removeItem(FORCED_KEY); } catch (_) {}
+}
+function restoreForcedUpdate() {
+  let u = null;
+  try { u = JSON.parse(localStorage.getItem(FORCED_KEY) || 'null'); } catch (_) {}
+  if (!u || !u.mandatory) { clearForcedUpdate(); return; }
+  const built = S.platform === 'android' ? u.built_at : (u.windows_built_at || u.built_at);
+  if (built && S.buildTime && S.buildTime + 5 * 60 * 1000 >= built) {
+    // Сборка уже применена: снимаем блокировку до сетевой проверки.
+    clearForcedUpdate();
+    return;
+  }
+  S.update = u;
+  renderUpdate();
+  invoke('set_update_required', { required: true }).catch(() => {});
+}
+
+function renderForceUpdate(u) {
+  forceOpen();
+  const p = S.updateProgress;
+  const pct = p && p.total ? Math.min(100, Math.round((p.downloaded / p.total) * 100)) : 0;
+  const built = S.platform === 'android' ? u.built_at : (u.windows_built_at || u.built_at);
+  const when = built ? new Date(built).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+  $('#force-title').textContent = u.version ? `Vela ${u.version}` : 'Новая сборка Vela';
+  $('#force-version').textContent = when ? `Сборка от ${when}` : 'Новая сборка Vela';
+  const list = $('#force-list');
+  const lines = changelogLines(u);
+  list.replaceChildren();
+  for (const line of lines.slice(0, 6)) {
+    list.append(el('li', {}, svg('circle-check'), el('span', {}, line)));
+  }
+  if (!lines.length) {
+    list.append(el('li', {}, svg('circle-check'), el('span', {},
+      u.notes || 'Улучшения стабильности и интерфейса.')));
+  }
+  const more = $('#force-more');
+  more.hidden = lines.length <= 6;
+  more.textContent = lines.length > 6 ? `… ещё ${lines.length - 6}` : '';
+  const err = $('#force-error');
+  err.hidden = !S.updateError;
+  err.textContent = S.updateError ? updateErrorText(S.updateError) : '';
+  const bar = $('#force-bar');
+  const prog = $('#force-progress');
+  const btn = $('#force-install');
+  const label = $('#force-install-text');
+  if (S.updating) {
+    prog.hidden = false;
+    prog.textContent = p && p.total
+      ? `${fmtBytes(p.downloaded)} из ${fmtBytes(p.total)} (${pct}%)`
+      : 'Скачиваю и проверяю SHA256…';
+    bar.hidden = false;
+    $('#force-fill').style.width = pct + '%';
+    label.textContent = pct ? `Скачиваю… ${pct}%` : 'Скачиваю…';
+    btn.disabled = true;
+    return;
+  }
+  prog.hidden = true;
+  bar.hidden = true;
+  label.textContent = S.updateError ? 'Повторить загрузку' : 'Обновить сейчас';
+  btn.disabled = false;
+}
+
 function renderUpdate() {
   const box = $('#update');
   if (!box) return;
   const u = S.update;
-  const mandatory = !!(u && u.mandatory);
-  if (!u || (S.updateDismissed && !mandatory)) { box.hidden = true; return; }
+  if (!u) {
+    box.hidden = true;
+    forceClose();
+    return;
+  }
+  if (u.mandatory) {
+    // Обязательное обновление — не баннер, а блокирующее окно.
+    box.hidden = true;
+    renderForceUpdate(u);
+    return;
+  }
+  forceClose();
+  if (S.updateDismissed) { box.hidden = true; return; }
   box.hidden = false;
-  box.classList.toggle('mandatory', mandatory);
   const p = S.updateProgress;
   const pct = p && p.total ? Math.min(100, Math.round((p.downloaded / p.total) * 100)) : 0;
-  const badge = $('#update-badge');
   const title = $('#update-title');
   const notes = $('#update-notes');
   const btn = $('#update-install');
-  const later = $('#update-later');
+  const label = $('#update-install-text');
   const bar = $('.update-bar', box);
-  badge.textContent = mandatory ? 'Обязательное' : 'Необязательное';
-  later.hidden = mandatory;
   if (S.updating) {
     title.textContent = pct ? `Скачиваю обновление… ${pct}%` : 'Скачиваю обновление…';
     notes.textContent = p && p.downloaded
       ? `${fmtBytes(p.downloaded)}${p.total ? ' из ' + fmtBytes(p.total) : ''}`
       : 'Проверяю файл и SHA256';
-    btn.textContent = 'Обновляю…';
+    label.textContent = 'Обновляю…';
     btn.disabled = true;
     bar.hidden = false;
     $('#update-fill').style.width = pct + '%';
     return;
   }
-  title.textContent = (mandatory ? 'Обязательное обновление' : 'Доступно обновление')
-    + (u.version ? ' ' + u.version : '');
+  title.textContent = 'Доступно обновление' + (u.version ? ' ' + u.version : '');
   const lines = changelogLines(u);
   notes.textContent = lines.length
     ? lines.slice(0, 3).map((l) => '• ' + l).join('\n')
       + (lines.length > 3 ? `\n… ещё ${lines.length - 3}` : '')
     : (u.notes || 'Новая сборка Vela. Установка займёт несколько секунд.');
-  btn.textContent = mandatory ? 'Обновить сейчас' : 'Обновить';
+  label.textContent = 'Обновить';
   btn.disabled = false;
   bar.hidden = true;
 }
@@ -1276,26 +1395,29 @@ $('#update-later').addEventListener('click', () => {
   renderUpdate();
 });
 
-$('#update-install').addEventListener('click', async () => {
+async function startUpdateInstall() {
   if (!S.update || S.updating) return;
   const u = S.update;
   const android = S.platform === 'android';
   const url = android ? u.apk : u.windows;
   const sha256 = android ? u.sha256 : u.windows_sha256;
   if (!url) {
-    toast('В update.json нет файла для этой платформы', true);
+    S.updateError = 'В update.json нет файла для этой платформы';
+    toast(S.updateError, true);
+    renderUpdate();
     return;
   }
   S.updating = true;
   S.updateProgress = null;
+  S.updateError = '';
   renderUpdate();
   try {
     // Changelog сохраняем до перезапуска: после установки покажем его один раз.
     try { await invoke('remember_update', { info: u }); } catch (_) {}
     await invoke('install_update', { url, sha256: sha256 || '' });
     if (android) {
-      // Системный установщик мог быть отменён. Возвращаем баннер в рабочее
-      // состояние, чтобы после возврата в Vela можно было попробовать снова.
+      // Системный установщик мог быть отменён. Оставляем блокировку, чтобы
+      // после возврата в Vela можно было сразу повторить установку.
       S.updating = false;
       S.updateProgress = null;
       renderUpdate();
@@ -1304,10 +1426,14 @@ $('#update-install').addEventListener('click', async () => {
   } catch (e) {
     S.updating = false;
     S.updateProgress = null;
+    S.updateError = msg(e);
     renderUpdate();
     toast(msg(e), true);
   }
-});
+}
+
+$('#update-install').addEventListener('click', startUpdateInstall);
+$('#force-install').addEventListener('click', startUpdateInstall);
 
 listen('update-progress', (e) => {
   S.updateProgress = e.payload;
@@ -1330,15 +1456,35 @@ async function checkUpdate(manual = false) {
   }
   try {
     const u = await invoke('check_update');
+    const prevVersion = S.update && S.update.version;
     if (u) {
       S.update = u;
-      S.updateDismissed = false;
+      if (u.mandatory || u.version !== prevVersion) S.updateDismissed = false;
+      if (!u.mandatory) S.updateError = '';
+      if (u.mandatory) saveForcedUpdate(u); else clearForcedUpdate();
       renderUpdate();
+      // Ядро тоже блокирует подключение (включая пункт трея), а не только UI.
+      try { await invoke('set_update_required', { required: !!u.mandatory }); } catch (_) {}
+      if (u.mandatory) {
+        S.wantConnected = false;
+        S.retryCount = 0;
+        S.retryDelay = 3000;
+        cancelRetry();
+        if (S.status.state === 'connected' || S.status.state === 'connecting') {
+          try { await invoke('disconnect'); } catch (_) {}
+        }
+        if (!S.updating) toast('Обязательное обновление: пока не установлено, Vela заблокирована');
+      }
       const v = u.version ? ' ' + u.version : '';
       const text = (u.mandatory ? 'Обязательное обновление' : 'Доступно обновление') + v;
       if (status) status.textContent = text + '.';
       if (manual) toast(text);
     } else {
+      S.update = null;
+      S.updateError = '';
+      clearForcedUpdate();
+      renderUpdate();
+      try { await invoke('set_update_required', { required: false }); } catch (_) {}
       if (status) status.textContent = 'Установлена последняя версия.';
       if (manual) toast('У вас последняя версия');
     }
@@ -1348,9 +1494,17 @@ async function checkUpdate(manual = false) {
     // Нет сети или релиз недоступен — автопроверка молча пропускается.
   } finally {
     updateChecking = false;
+    S.updateCheckedAt = Date.now();
     if (btn) { btn.disabled = false; btn.textContent = 'Проверить обновления'; }
   }
 }
+
+// Регулярная проверка: если обязательный релиз выйдет, пока Vela открыта,
+// блокировка включится сама, без перезапуска.
+setInterval(() => checkUpdate(false), 30 * 60 * 1000);
+window.addEventListener('focus', () => {
+  if (!S.updateCheckedAt || Date.now() - S.updateCheckedAt > 15 * 60 * 1000) checkUpdate(false);
+});
 
 // ───── changelog после обновления ─────
 function fillChangelog(info) {
