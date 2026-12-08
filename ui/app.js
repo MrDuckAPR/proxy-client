@@ -69,6 +69,51 @@ function bindAccentPicker(root) {
   $$('.theme-card', root).forEach((b) => b.addEventListener('click', () => applyAccent(b.dataset.accent)));
 }
 
+// ───────── стиль оформления ─────────
+const SKINS = ['neumorph', 'normal', 'pixel'];
+const SKIN_LABELS = { neumorph: 'Неоморфизм', normal: 'Обычный', pixel: 'Pixel' };
+const SKIN_HINTS = { neumorph: 'Мягкие тени', normal: 'Плоский', pixel: 'Material You' };
+function currentSkin() {
+  const saved = localStorage.getItem('vela-skin');
+  return SKINS.includes(saved) ? saved : 'neumorph';
+}
+function applySkin(name, save = true) {
+  if (!SKINS.includes(name)) name = 'neumorph';
+  document.body.dataset.skin = name;
+  if (save) localStorage.setItem('vela-skin', name);
+  $$('.skin-card').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.skinOption === name));
+  });
+}
+function skinCard(name) {
+  return el('button', {
+    type: 'button', class: 'skin-card', 'data-skin-option': name,
+    'aria-pressed': String((document.body.dataset.skin || currentSkin()) === name),
+    title: SKIN_LABELS[name],
+  },
+  el('span', { class: 'skin-shot', 'aria-hidden': 'true' },
+    el('span', { class: 'ss-top' }),
+    el('span', { class: 'ss-side' }),
+    el('span', { class: 'ss-main' },
+      el('span', { class: 'ss-dot' }),
+      el('span', { class: 'ss-line' }),
+      el('span', { class: 'ss-line short' }))),
+  el('span', { class: 'skin-name' },
+    el('b', {}, SKIN_LABELS[name]),
+    el('small', {}, SKIN_HINTS[name])),
+  svg('check', 'icon skin-check'));
+}
+function mountSkinPicker(root) {
+  if (!root) return;
+  root.replaceChildren(...SKINS.map(skinCard));
+  root.addEventListener('click', (e) => {
+    const card = e.target.closest('.skin-card');
+    if (card && root.contains(card)) applySkin(card.dataset.skinOption);
+  });
+  applySkin(document.body.dataset.skin || currentSkin(), false);
+}
+applySkin(currentSkin(), false);
+
 // ───────── форматирование ─────────
 function fmtBytes(n) {
   const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
@@ -428,6 +473,7 @@ const SETTINGS_SCHEMA = [
     { k: 'split_apps', t: 'apps', label: 'Приложения', hint: 'Отметьте приложения. Изменения вступят после переподключения.', androidOnly: true },
   ] },
   { title: 'Оформление', items: [
+    { k: 'skin', t: 'skin', label: 'Стиль оформления', hint: 'Неоморфизм — мягкие объёмные поверхности, «Обычный» — плоские панели и кнопки, Pixel — крупные скругления и акцентные кнопки в стиле Material You. Применяется сразу, на VPN не влияет.' },
     { k: 'accent', t: 'theme', label: 'Тема оформления', hint: 'Акцентный цвет кнопок, вкладок и кольца подключения. Открывается панель с превью тем. На VPN не влияет.' },
     { k: 'festive', t: 'switch', label: 'Новогоднее оформление', hint: 'Снег, гирлянда и мягкие праздничные акценты. На VPN не влияет.' },
   ] },
@@ -481,6 +527,9 @@ function buildSettings() {
       } else if (it.t === 'apps') {
         ctl = el('div', { class: 'app-picker', id });
         renderAppPicker(ctl, it.k, v || []);
+      } else if (it.t === 'skin') {
+        ctl = el('div', { class: 'skin-picker', id, role: 'radiogroup', 'aria-label': it.label });
+        mountSkinPicker(ctl);
       } else if (it.t === 'theme') {
         ctl = el('button', { type: 'button', class: 'btn theme-open-btn', id },
           svg('palette'),
@@ -488,14 +537,20 @@ function buildSettings() {
           svg('chevron-right'));
         ctl.addEventListener('click', () => openDialog($('#theme-dlg')));
       }
-      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps';
+      const stack = it.t === 'lines' || it.t === 'text' || it.t === 'apps' || it.t === 'skin';
       const wide = stack || it.t === 'number' || it.t === 'select' || it.t === 'theme';
       let hint = it.hint;
       if (it.k === 'kill_switch' && S.platform === 'windows' && v && !S.killSwitchActive) {
         hint = 'WFP-фильтры не активны: запустите Vela от имени администратора, иначе kill switch не защищает. ' + hint;
       }
+      // У выбора стиля карточки идут сразу под заголовком, подсказка — под ними.
+      const ctlBeforeHint = it.t === 'skin' || !stack;
+      const ctlAfterHint = it.t !== 'skin' && stack;
       grp.append(el('div', { class: 'field' + (stack ? ' stack' : '') + (wide ? ' wide' : '') },
-        el('label', { for: id }, it.label), stack ? null : ctl, hint ? el('p', { class: 'hint', id: it.t === 'button' ? 'update-status' : null }, hint) : null, stack ? ctl : null));
+        el('label', { for: id }, it.label),
+        ctlBeforeHint ? ctl : null,
+        hint ? el('p', { class: 'hint', id: it.t === 'button' ? 'update-status' : null }, hint) : null,
+        ctlAfterHint ? ctl : null));
     }
     root.append(grp);
   }
@@ -1070,6 +1125,7 @@ $('#help-close').addEventListener('click', () => closeDialog(helpDlg));
 // ───── стартовый экран и тема оформления ─────
 const welcomeDlg = $('#welcome-dlg');
 const themeDlg = $('#theme-dlg');
+mountSkinPicker($('#welcome-skins'));
 bindAccentPicker(themeDlg);
 $('#theme-open').addEventListener('click', () => openDialog(themeDlg));
 $('#theme-close').addEventListener('click', () => closeDialog(themeDlg));

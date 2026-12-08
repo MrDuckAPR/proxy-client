@@ -9,7 +9,16 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="festive.css">
 </head>
-<body data-state="disconnected" data-accent="mono">
+<body data-state="disconnected" data-accent="mono" data-skin="neumorph">
+<script>
+  // Применяем сохранённый стиль до отрисовки интерфейса, без вспышки.
+  try {
+    var savedSkin = localStorage.getItem('vela-skin');
+    if (savedSkin === 'neumorph' || savedSkin === 'normal' || savedSkin === 'pixel') {
+      document.body.dataset.skin = savedSkin;
+    }
+  } catch (_) {}
+</script>
 <div class="aura" aria-hidden="true"></div>
 <div class="shell">
 
@@ -357,7 +366,11 @@
     <span><svg class="icon" aria-hidden="true"><use href="#i-sliders-horizontal" /></svg>Выберите режим</span>
     <span><svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>Нажмите питание</span>
   </div>
-  <p class="welcome-note muted small"><svg class="icon" aria-hidden="true"><use href="#i-palette" /></svg>Тема меняется кнопкой-палитрой в шапке</p>
+  <div class="welcome-skin">
+    <span class="welcome-label">Стиль приложения</span>
+    <div id="welcome-skins" class="skin-picker welcome-skins" role="radiogroup" aria-label="Стиль приложения"></div>
+  </div>
+  <p class="welcome-note muted small"><svg class="icon" aria-hidden="true"><use href="#i-palette" /></svg>Акцентный цвет — палитрой в шапке</p>
   <div class="dlg-actions">
     <button type="button" id="welcome-start" class="btn primary"><svg class="icon" aria-hidden="true"><use href="#i-power" /></svg>Начать</button>
   </div>
