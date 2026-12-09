@@ -43,6 +43,7 @@ const S = {
   version: '', buildTime: 0, updateCheckedAt: 0,
   wantConnected: false, retryTimer: null, retryAt: 0, retryDelay: 3000, retryCount: 0,
   offline: !navigator.onLine,
+  coreLines: [],
   soundOn: localStorage.getItem('vela-sound') !== 'off',
 };
 
@@ -54,7 +55,7 @@ const reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-mot
 
 function currentThemeMode() {
   const saved = localStorage.getItem('vela-theme-mode');
-  return THEME_MODES.includes(saved) ? saved : 'system';
+  return THEME_MODES.includes(saved) ? saved : 'dark';
 }
 function resolvedTheme(mode = currentThemeMode()) {
   if (mode === 'light' || mode === 'dark') return mode;
@@ -98,7 +99,7 @@ const ACCENTS = ['teal', 'amber', 'violet', 'mono'];
 const ACCENT_LABELS = { teal: 'Бирюза', amber: 'Янтарь', violet: 'Неон', mono: 'Монохром' };
 function currentAccent() {
   const saved = localStorage.getItem('vela-accent');
-  return ACCENTS.includes(saved) ? saved : 'mono';
+  return ACCENTS.includes(saved) ? saved : 'violet';
 }
 function renderThemeLabels() {
   const label = ACCENT_LABELS[currentAccent()];
@@ -399,6 +400,33 @@ function renderHero() {
   $$('#mode button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === S.settings.mode)));
   $('#mode-hint').textContent = modeHint(S.settings.mode);
   $('#apply').hidden = !(S.pending && st === 'connected');
+  renderCore();
+}
+
+const CORE_MODE = { tun: 'Весь ПК', system: 'Системный прокси', proxy: 'Только порт' };
+function renderCore() {
+  const panel = $('#core-panel');
+  if (!panel) return;
+  const st = S.status.state;
+  if (st === 'disconnected') { panel.hidden = true; return; }
+  panel.hidden = false;
+  panel.dataset.state = st;
+  $('#core-phase').textContent = st === 'connecting' ? 'Ядро запускается…'
+    : st === 'connected' ? 'Ядро работает' : 'Ядро остановлено';
+  const box = $('#core-now');
+  const lines = S.coreLines.slice(-2);
+  if (lines.length) {
+    box.replaceChildren(...lines.map((t) => el('span', {}, t.replace(/^—\s*/, ''))));
+  } else {
+    box.replaceChildren(el('span', { class: 'core-idle' }, S.status.message || 'Ожидание сообщений ядра…'));
+  }
+  const sel = S.servers.find((s) => s.id === S.selected);
+  $('#core-proto').textContent = sel && sel.protocol ? String(sel.protocol).toUpperCase() : '—';
+  $('#core-mode').textContent = CORE_MODE[S.settings.mode] || '—';
+  $('#core-port').textContent = S.settings.mixed_port ? 'порт ' + S.settings.mixed_port : '—';
+  $('#core-up').textContent = st === 'connected' && S.connectedAt
+    ? fmtTime(Math.floor((Date.now() - S.connectedAt) / 1000))
+    : st === 'error' ? 'остановлено' : 'старт…';
 }
 
 function renderTraffic() {
@@ -410,6 +438,7 @@ function renderTraffic() {
 setInterval(() => {
   if (S.status.state === 'connected' && S.connectedAt) $('#s-time').textContent = fmtTime(Math.floor((Date.now() - S.connectedAt) / 1000));
   else if (S.status.state === 'error' && S.retryAt) $('#state-sub').textContent = retryText();
+  renderCore();
 }, 1000);
 
 // ───────── серверы ─────────
@@ -1017,6 +1046,12 @@ function addLogLine(line, scroll = true) {
   box.append(el('div', { class: cls }, line));
   while (box.childElementCount > 800) box.firstChild.remove();
   if (scroll) box.scrollTop = box.scrollHeight;
+  // Короткая сводка последних событий ядра для карточки на экране подключения.
+  if (line && !/^Kill switch/.test(line)) {
+    S.coreLines.push(line);
+    if (S.coreLines.length > 8) S.coreLines.shift();
+    renderCore();
+  }
 }
 
 // ───────── вкладки ─────────
@@ -1038,6 +1073,7 @@ function setTab(name) {
   }
   const fab = $('#fab');
   if (fab) fab.classList.toggle('is-hidden', name !== 'servers');
+  syncFab();
   if (name === 'log') { const b = $('#log'); b.scrollTop = b.scrollHeight; }
 }
 
@@ -1285,6 +1321,24 @@ async function saveManual() {
 $('#manual').addEventListener('click', openManual);
 const fab = $('#fab');
 if (fab) fab.addEventListener('click', () => { setTab('servers'); openManual(); });
+// FAB не должен перекрывать кнопку «Добавить» в форме: показываем его,
+// только когда форма ушла за экран.
+function syncFab() {
+  const f = $('#fab');
+  if (!f) return;
+  const mobile = window.matchMedia('(max-width: 900px)').matches;
+  if (!mobile || S.tab !== 'servers') { f.classList.add('is-hidden'); return; }
+  const add = $('#add');
+  let addVisible = false;
+  if (add) {
+    const r = add.getBoundingClientRect();
+    addVisible = r.bottom > 0 && r.top < window.innerHeight;
+  }
+  f.classList.toggle('is-hidden', addVisible);
+}
+window.addEventListener('scroll', syncFab, { passive: true });
+window.addEventListener('resize', syncFab);
+syncFab();
 $('#m-cancel').addEventListener('click', closeManual);
 $('#m-save').addEventListener('click', saveManual);
 dlg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName !== 'SELECT') { e.preventDefault(); saveManual(); } });
@@ -1299,6 +1353,8 @@ $('#ping').addEventListener('click', async (e) => {
 });
 $('#log-copy').addEventListener('click', () => copy($('#log').innerText, 'Журнал скопирован'));
 $('#log-clear').addEventListener('click', async () => { await invoke('clear_logs'); $('#log').replaceChildren(); });
+const coreLogBtn = $('#core-log-btn');
+if (coreLogBtn) coreLogBtn.addEventListener('click', () => setTab('log'));
 $$('.tabs [role=tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
 window.addEventListener('resize', () => setTab(S.tab));
 
@@ -1307,6 +1363,7 @@ listen('status', (e) => {
   const prev = S.status.state;
   S.status = e.payload;
   const st = S.status.state;
+  if (st === 'connecting' && prev !== 'connecting') S.coreLines = [];
   if (st === 'connected' && prev !== 'connected') {
     S.connectedAt = Date.now();
     S.traffic = { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 };

@@ -23,7 +23,9 @@
     }
     var savedMode = localStorage.getItem('vela-theme-mode');
     var systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    var dark = savedMode === 'dark' || ((!savedMode || savedMode === 'system') && systemDark);
+    // Pixel-стиль по умолчанию тёмный: как системные приложения Pixel.
+    var mode = savedMode === 'light' || savedMode === 'dark' || savedMode === 'system' ? savedMode : 'dark';
+    var dark = mode === 'dark' || (mode === 'system' && systemDark);
     document.body.dataset.theme = dark ? 'dark' : 'light';
   } catch (_) {}
 </script>
@@ -87,6 +89,26 @@
         <svg class="icon" aria-hidden="true"><use href="#i-circle-help" /></svg>
         <span>Как подключиться?</span>
       </button>
+
+      <section id="core-panel" class="core-panel" aria-label="Работа ядра" hidden>
+        <div class="core-top">
+          <span class="core-dot" aria-hidden="true"></span>
+          <div class="core-meta">
+            <b id="core-phase">Ядро запускается…</b>
+            <div id="core-now" class="core-now">Ожидание ядра…</div>
+          </div>
+          <button id="core-log-btn" class="core-log-btn" type="button" title="Открыть полный журнал ядра">
+            <svg class="icon" aria-hidden="true"><use href="#i-scroll-text" /></svg>
+            <span>Журнал</span>
+          </button>
+        </div>
+        <div class="core-chips">
+          <span id="core-proto">протокол</span>
+          <span id="core-mode">режим</span>
+          <span id="core-port">порт</span>
+          <span id="core-up">время</span>
+        </div>
+      </section>
 
       <div id="error-box" class="error-box" hidden>
         <pre id="error-text"></pre>

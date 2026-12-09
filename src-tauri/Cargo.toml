@@ -1,6 +1,6 @@
 [package]
 name = "proxy-client"
-version = "0.1.0"
+version = "0.1.1"
 description = "Vela - Rust VPN/proxy client"
 edition = "2021"
 
