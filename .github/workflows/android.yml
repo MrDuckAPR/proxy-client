@@ -47,28 +47,28 @@ jobs:
 
       - name: Generate Android project
         run: |
-          mkdir -p /tmp/vela-custom-android
-          cp -R src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient/* /tmp/vela-custom-android/
+          mkdir -p /tmp/vela-custom-android/java \
+                   /tmp/vela-custom-android/res/values \
+                   /tmp/vela-custom-android/res/values-night \
+                   /tmp/vela-custom-android/res/drawable
+          cp src-tauri/gen/android/app/src/main/AndroidManifest.xml /tmp/vela-custom-android/
+          cp -R src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient/. /tmp/vela-custom-android/java/
+          cp src-tauri/gen/android/app/src/main/res/values/strings.xml /tmp/vela-custom-android/res/values/
+          cp src-tauri/gen/android/app/src/main/res/values/themes.xml /tmp/vela-custom-android/res/values/
+          cp src-tauri/gen/android/app/src/main/res/values-night/themes.xml /tmp/vela-custom-android/res/values-night/
+          cp src-tauri/gen/android/app/src/main/res/drawable/ic_vpn.xml /tmp/vela-custom-android/res/drawable/
           rm -rf src-tauri/gen
           cargo tauri android init --ci
+          cp /tmp/vela-custom-android/AndroidManifest.xml src-tauri/gen/android/app/src/main/AndroidManifest.xml
           mkdir -p src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient
-          cp -R /tmp/vela-custom-android/* src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient/
-
-      - name: Bump Android version code
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('src-tauri/gen/android/app/tauri.properties')
-          lines = []
-          for line in p.read_text().splitlines():
-              if line.startswith('tauri.android.versionName='):
-                  line = 'tauri.android.versionName=0.1.2'
-              elif line.startswith('tauri.android.versionCode='):
-                  line = 'tauri.android.versionCode=1002'
-              lines.append(line)
-          p.write_text('\n'.join(lines) + '\n')
-          print(p.read_text())
-          PY
+          cp -R /tmp/vela-custom-android/java/. src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient/
+          cp /tmp/vela-custom-android/res/values/strings.xml src-tauri/gen/android/app/src/main/res/values/
+          cp /tmp/vela-custom-android/res/values/themes.xml src-tauri/gen/android/app/src/main/res/values/
+          cp /tmp/vela-custom-android/res/values-night/themes.xml src-tauri/gen/android/app/src/main/res/values-night/
+          cp /tmp/vela-custom-android/res/drawable/ic_vpn.xml src-tauri/gen/android/app/src/main/res/drawable/
+          echo '--- restored custom files ---'
+          grep -n 'ProxyVpnService\|FOREGROUND_SERVICE\|FileProvider' src-tauri/gen/android/app/src/main/AndroidManifest.xml | head -10
+          grep -n 'vpn_channel_name' src-tauri/gen/android/app/src/main/res/values/strings.xml
 
       - name: Build APK
         run: cargo tauri android build --apk --debug --target aarch64

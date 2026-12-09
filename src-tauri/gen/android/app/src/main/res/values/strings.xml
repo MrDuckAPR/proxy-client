@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">"Vela"</string>
+    <string name="main_activity_title">"Vela"</string>
+    <string name="vpn_channel_name">"VPN"</string>
+    <string name="vpn_channel_desc">"Постоянное подключение VPN"</string>
+    <string name="vpn_stop">"Остановить"</string>
+</resources>
