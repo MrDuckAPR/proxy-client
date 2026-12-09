@@ -2168,3 +2168,143 @@ body[data-skin="pixel"] .main { animation: none; }
     box-shadow: 0 0 0 2px var(--m3-surface-container-high);
   }
 }
+
+/* ══════════════════════════════════════════════════════════════
+   Vela × PixelPlayer — bold pass: большая пастельная кнопка,
+   огромные заголовки, чистый фон без сезонного шума.
+   ══════════════════════════════════════════════════════════════ */
+
+/* Сезонные снег/гирлянда ломают чистый Pixel-вид — в Pixel-стиле их нет.
+   В «Обычном» и «Неоморфизме» новогоднее оформление остаётся. */
+body[data-skin="pixel"] .festive { display: none !important; }
+
+/* ───────── Крупная типографика PixelPlayer ───────── */
+body[data-skin="pixel"] .state h1 { font: 800 40px/0.98 var(--display); letter-spacing: -0.055em; }
+body[data-skin="pixel"] .state p { font: 500 14px/1.5 var(--font); }
+body[data-skin="pixel"] .panel-head h2 { font: 800 32px/1.02 var(--display); letter-spacing: -0.045em; }
+body[data-skin="pixel"] .brand-text b { font: 800 28px/0.95 var(--display); letter-spacing: -0.05em; }
+body[data-skin="pixel"] .dlg-head h2 { font: 800 25px/1.1 var(--display); letter-spacing: -0.04em; }
+body[data-skin="pixel"] .group h2 { font: 800 22px/1.15 var(--display); letter-spacing: -0.035em; }
+body[data-skin="pixel"] .section-title { font: 800 22px/1.15 var(--display); letter-spacing: -0.035em; }
+
+/* ───────── Верхняя панель: меньше хрома ───────── */
+body[data-skin="pixel"] .topbar {
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--m3-surface) 72%, transparent);
+  height: 78px;
+}
+body[data-skin="pixel"] .ver { display: none; }
+body[data-skin="pixel"] .conn-pill {
+  padding: 9px 15px; font-weight: 600;
+  background: var(--m3-surface-container-high);
+}
+body[data-skin="pixel"] .conn-pill[data-state="connected"] { background: var(--m3-tertiary-container); }
+body[data-skin="pixel"] .conn-pill i { width: 9px; height: 9px; }
+
+/* ───────── Hero: минимум рамок, больше воздуха ───────── */
+body[data-skin="pixel"] .hero {
+  border: 0;
+  border-radius: 40px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--m3-primary) 12%, transparent), transparent 62%),
+    linear-gradient(180deg, var(--m3-surface-container-low), var(--m3-surface-container));
+  box-shadow: 0 1px 2px rgba(0,0,0,0.14), 0 18px 44px rgba(0,0,0,0.16);
+}
+body[data-skin="pixel"][data-state="connected"] .hero {
+  background:
+    radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--m3-tertiary) 14%, transparent), transparent 62%),
+    linear-gradient(180deg, var(--m3-surface-container-low), var(--m3-surface-container));
+}
+body[data-skin="pixel"][data-state="error"] .hero {
+  background:
+    radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--m3-error) 12%, transparent), transparent 62%),
+    linear-gradient(180deg, var(--m3-surface-container-low), var(--m3-surface-container));
+}
+body[data-skin="pixel"] .main { border: 0; border-radius: 40px; box-shadow: 0 1px 2px rgba(0,0,0,0.14), 0 18px 44px rgba(0,0,0,0.16); }
+body[data-skin="pixel"] .group { border: 0; }
+
+/* ───────── Кнопка питания как большая play-кнопка Pixel Player ───────── */
+body[data-skin="pixel"] .power {
+  width: 224px; height: 224px;
+  border: 0;
+  background: linear-gradient(155deg, color-mix(in srgb, var(--m3-primary) 86%, white), var(--m3-primary) 70%);
+  box-shadow:
+    0 26px 60px color-mix(in srgb, var(--m3-primary) 34%, rgba(0,0,0,0.28)),
+    inset 0 2px 0 rgba(255,255,255,0.35);
+}
+body[data-skin="pixel"] .power::before { display: none; }
+body[data-skin="pixel"] .power:hover {
+  transform: scale(1.015);
+  box-shadow:
+    0 30px 70px color-mix(in srgb, var(--m3-primary) 40%, rgba(0,0,0,0.3)),
+    inset 0 2px 0 rgba(255,255,255,0.4);
+}
+body[data-skin="pixel"] .power:active { transform: scale(0.94); }
+body[data-skin="pixel"] .power-icon {
+  fill: var(--m3-on-primary);
+  width: 88px; height: 88px;
+  filter: drop-shadow(0 1px 0 rgba(255,255,255,0.22));
+}
+body[data-skin="pixel"] .ring { inset: -14px; width: calc(100% + 28px); height: calc(100% + 28px); }
+body[data-skin="pixel"] .ring circle { stroke-width: 4; }
+body[data-skin="pixel"] .ring-track { stroke: color-mix(in srgb, var(--m3-on-surface) 13%, transparent); }
+body[data-skin="pixel"] .ring-arc { stroke: var(--m3-primary); }
+body[data-skin="pixel"][data-state="connected"] .power {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--m3-tertiary) 88%, white), var(--m3-tertiary) 72%);
+  box-shadow:
+    0 26px 60px color-mix(in srgb, var(--m3-tertiary) 30%, rgba(0,0,0,0.28)),
+    inset 0 2px 0 rgba(255,255,255,0.35);
+}
+body[data-skin="pixel"][data-state="connected"] .power-icon { fill: var(--m3-surface); }
+body[data-skin="pixel"][data-state="connected"] .ring-arc { stroke: var(--m3-tertiary); }
+body[data-skin="pixel"][data-state="error"] .power {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--m3-error) 86%, white), var(--m3-error) 72%);
+  box-shadow: 0 24px 56px color-mix(in srgb, var(--m3-error) 26%, rgba(0,0,0,0.28));
+}
+body[data-skin="pixel"][data-state="error"] .power-icon { fill: var(--m3-surface); }
+body[data-skin="pixel"][data-state="error"] .ring-arc { stroke: var(--m3-error); }
+
+/* ───────── Кнопки и чипы крупнее и мягче ───────── */
+body[data-skin="pixel"] .btn { min-height: 48px; padding: 13px 24px; font-size: 14.5px; }
+body[data-skin="pixel"] .btn.primary { box-shadow: 0 8px 26px color-mix(in srgb, var(--m3-primary) 30%, transparent); }
+body[data-skin="pixel"] .hero-help { padding: 11px 18px; font-size: 13.5px; }
+body[data-skin="pixel"] .seg { padding: 5px; }
+body[data-skin="pixel"] .seg button { padding: 11px 6px; font-size: 13px; }
+body[data-skin="pixel"] .row { border-radius: 28px; background: var(--m3-surface-container); }
+body[data-skin="pixel"] .row-icon { border-radius: 20px; width: 50px; height: 50px; }
+body[data-skin="pixel"] .row-name b { font-size: 16px; }
+body[data-skin="pixel"] .tabs { padding: 7px; }
+body[data-skin="pixel"] .tabs button { min-height: 48px; font-size: 13.5px; }
+body[data-skin="pixel"] .core-panel { border: 0; border-radius: 24px; }
+
+/* ───────── Мобильная крупная подача ───────── */
+@media (max-width: 760px) {
+  body[data-skin="pixel"] .state h1 { font-size: 31px; letter-spacing: -0.05em; }
+  body[data-skin="pixel"] .panel-head h2 { font-size: 29px; }
+  body[data-skin="pixel"] .brand-text b { font-size: 26px; }
+  body[data-skin="pixel"] .topbar { height: calc(66px + env(safe-area-inset-top)); }
+  body[data-skin="pixel"] .hero { border-radius: 34px; }
+  body[data-skin="pixel"] .power { width: 132px; height: 132px; }
+  body[data-skin="pixel"] .power-icon { width: 54px; height: 54px; }
+  body[data-skin="pixel"] .hero-top { grid-template-columns: auto minmax(0, 1fr); gap: 18px; }
+  body[data-skin="pixel"] .main { border-radius: 34px; }
+  body[data-skin="pixel"] .tabs { border-radius: 30px; }
+  body[data-skin="pixel"] .hero .state { text-align: left; }
+  body[data-skin="pixel"] .hero .state p { font-size: 13px; }
+}
+
+/* Светлая тема: кнопка питания остаётся выразительной */
+body[data-skin="pixel"][data-theme="light"] .power {
+  box-shadow: 0 24px 54px color-mix(in srgb, var(--m3-primary) 30%, rgba(0,0,0,0.16)), inset 0 2px 0 rgba(255,255,255,0.5);
+}
+
+/* Глиф питания должен быть тёмным на пастельной кнопке: общий
+   селектор svg[class*="icon"] ставит currentColor с !important. */
+body[data-skin="pixel"] .power-icon,
+body[data-skin="pixel"] .power-icon * { fill: var(--m3-on-primary) !important; }
+body[data-skin="pixel"][data-state="connected"] .power-icon,
+body[data-skin="pixel"][data-state="connected"] .power-icon * { fill: var(--m3-surface) !important; }
+body[data-skin="pixel"][data-state="error"] .power-icon,
+body[data-skin="pixel"][data-state="error"] .power-icon * { fill: var(--m3-surface) !important; }
+body[data-skin="pixel"][data-state="connecting"] .power-icon,
+body[data-skin="pixel"][data-state="connecting"] .power-icon * { fill: var(--m3-on-primary) !important; }
