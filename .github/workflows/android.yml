@@ -71,12 +71,16 @@ jobs:
           grep -n 'vpn_channel_name' src-tauri/gen/android/app/src/main/res/values/strings.xml
 
       - name: Build APK
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
         run: cargo tauri android build --apk --debug --target aarch64
 
       - name: Show APK
         run: |
+          cat src-tauri/gen/android/app/tauri.properties
+          find src-tauri/gen/android/app/src/main/jniLibs -name '*.so' -exec ls -lh {} \;
           find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -exec ls -lh {} \;
-          sha256sum src-tauri/gen/android/app/build/outputs/apk/**/*.apk || true
+          sha256sum src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
 
       - uses: actions/upload-artifact@v4
         with:
