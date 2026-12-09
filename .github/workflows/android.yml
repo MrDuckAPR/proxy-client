@@ -1,0 +1,84 @@
+name: android
+
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Android environment
+        run: |
+          echo "NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          java -version
+          echo "SDK=$ANDROID_HOME"
+          echo "NDK=$ANDROID_NDK_HOME"
+
+      - name: Tauri CLI (prebuilt)
+        run: |
+          curl -L --fail -o /tmp/cargo-tauri.tgz \
+            https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.1/cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          tar -xzf /tmp/cargo-tauri.tgz -C /tmp
+          find /tmp -maxdepth 3 -type f -name cargo-tauri -exec sudo install -m 755 {} /usr/local/bin/cargo-tauri \;
+          cargo tauri --version
+
+      - name: Restore debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          printf '%s' "${{ secrets.ANDROID_DEBUG_KEYSTORE }}" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android | head -5
+
+      - name: Generate Android project
+        run: |
+          mkdir -p /tmp/vela-custom-android
+          cp -R src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient/* /tmp/vela-custom-android/
+          rm -rf src-tauri/gen
+          cargo tauri android init --ci
+          mkdir -p src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient
+          cp -R /tmp/vela-custom-android/* src-tauri/gen/android/app/src/main/java/dev/apostol/proxyclient/
+
+      - name: Bump Android version code
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src-tauri/gen/android/app/tauri.properties')
+          lines = []
+          for line in p.read_text().splitlines():
+              if line.startswith('tauri.android.versionName='):
+                  line = 'tauri.android.versionName=0.1.2'
+              elif line.startswith('tauri.android.versionCode='):
+                  line = 'tauri.android.versionCode=1002'
+              lines.append(line)
+          p.write_text('\n'.join(lines) + '\n')
+          print(p.read_text())
+          PY
+
+      - name: Build APK
+        run: cargo tauri android build --apk --debug --target aarch64
+
+      - name: Show APK
+        run: |
+          find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -exec ls -lh {} \;
+          sha256sum src-tauri/gen/android/app/build/outputs/apk/**/*.apk || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vela-android-debug
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
